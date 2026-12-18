@@ -24,3 +24,16 @@ The library includes links to partner-run resource hubs (not a crawl allowlist).
 
 ### Private access on Render Free
 Deploy this private repo as a **Docker** web service on **Free**, without a payment method. Use Render's default TCP health check and HTTPS endpoint. Set a privately generated bcrypt hash (cost 12–14) as the secret environment variable `PUBLISHER_SIGNAL_PASSWORD_HASH`. Use the separate app username `archana`; never reuse or commit your GitHub password. Startup refuses to expose the app if the hash is missing. Caddy protects both the page and WebSocket; Streamlit listens only on localhost. Keep AppGoblin off unless you have separately verified free access and permissions. Render Free sleeps and may discard the bookmark database: use **Evidence library → Back up or restore your links** after making changes.
+
+### Publisher domain directory
+
+Open **Evidence library → Publisher domain directory → Load publisher domains**.
+The directory imports publicly declared, non-confidential `PUBLISHER` domains from
+six named seller feeds, normalizes registrable domains using the Public Suffix
+List, and deduplicates into a temporary SQLite snapshot. All eligible rows are
+searchable in pages of 100; no seller IDs, account names, source files, personal
+details, or site content are retained. The snapshot is cached for 24 hours per
+process and can be rebuilt after a restart. The first load depends on the feeds'
+availability and render time. A declaration is not evidence of live ad traffic,
+an app-to-domain match, or a current integration. The directory does not change
+publisher openers or replace independent source verification.

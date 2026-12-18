@@ -1,18 +1,29 @@
 """Read only published transparency endpoints; retain domain candidates, never seller records."""
 
-import json
+import io
+import sqlite3
+import tempfile
+import time
+from contextlib import closing, contextmanager
+from pathlib import Path
+
+import ijson
+from ijson.common import JSONError
 import re
-from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-LIMIT = 10_000
+TARGET = 1_000_000
+LARGE_FEED = 'Google'
 SOURCES = {
     "AppLovin": "https://api.applovin.com/sellers.json",
     "Unity": "https://unity.com/sellers.json",
     "Mintegral": "https://www.mintegral.com/sellers.json",
+    "Digital Turbine": "https://www.digitalturbine.com/sellers.json",
+    "Index Exchange": "https://cdn.indexexchange.com/sellers.json",
+    "Google": "https://storage.googleapis.com/adx-rtb-dictionaries/sellers.json",
 }
 PSL = "https://publicsuffix.org/list/public_suffix_list.dat"
 LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
@@ -64,58 +75,113 @@ class Suffixes:
         root = ".".join(parts[-size-1:])
         return "" if root in SHARED else root
 
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise HTTPError(req.full_url, code, "Unexpected redirect", headers, None)
 
-def fetch(url, max_bytes):
+
+class BudgetedReader:
+    def __init__(self, response, max_bytes, seconds=75):
+        self.response, self.remaining = response, max_bytes
+        self.deadline = time.monotonic() + seconds
+
+    def read(self, size=65536):
+        if size == 0:
+            return b""
+        if time.monotonic() > self.deadline:
+            raise TimeoutError("Feed took too long")
+        data = self.response.read1(min(size if size > 0 else 65536, self.remaining + 1))
+        self.remaining -= len(data)
+        if self.remaining < 0:
+            raise ValueError("Feed exceeded size budget")
+        return data
+
+
+@contextmanager
+def open_feed(url, max_bytes):
     if url not in {*SOURCES.values(), PSL}:
         raise ValueError("Source not on the directory allowlist")
-    req = Request(url, headers={"User-Agent": "PublisherSignal/1.0 (public seller transparency directory)"})
-    with build_opener(NoRedirect()).open(req, timeout=9) as response:
-        data = response.read(max_bytes + 1)
-    if len(data) > max_bytes:
-        raise ValueError("Feed exceeds byte budget")
-    return data
+    req = Request(url, headers={"User-Agent": "PublisherSignal/1.1 (public seller transparency directory)",
+                                "Accept-Encoding": "identity"})
+    with build_opener(NoRedirect()).open(req, timeout=12) as response:
+        yield BudgetedReader(response, max_bytes)
 
-def parse_feed(raw, suffixes):
-    rows = json.loads(raw)["sellers"]
-    if not isinstance(rows, list) or not rows:
-        raise ValueError("Feed is empty or malformed")
-    result = set()
-    for item in rows:
-        if (isinstance(item, dict) and item.get("seller_type") == "PUBLISHER"
+
+def _domains(stream, suffixes):
+    for item in ijson.items(stream, "sellers.item", buf_size=65536):
+        if (isinstance(item, dict) and str(item.get("seller_type", "")).strip().upper() == "PUBLISHER"
             and item.get("is_confidential") in (None, 0, False, "0")):
             domain = suffixes.domain(item.get("domain"))
             if domain:
-                result.add(domain)
-    if not result:
+                yield domain
+
+
+def parse_feed(raw, suffixes):
+    domains = set(_domains(io.BytesIO(raw), suffixes))
+    if not domains:
         raise ValueError("No eligible domains in feed")
-    return result
+    return domains
 
-def build_directory(fetcher=fetch):
-    def get_source(name, url, suffixes):
-        try:
-            return name, parse_feed(fetcher(url, 8_000_000), suffixes)
-        except (OSError, ValueError, KeyError, TypeError):
-            return name, None
 
-    suffixes = Suffixes(fetcher(PSL, 500_000).decode("utf-8"))
-    domains = defaultdict(set)
-    counts, failed = {}, []
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        jobs = [pool.submit(get_source, name, url, suffixes) for name, url in SOURCES.items()]
-        for job in jobs:
-            name, result = job.result()
-            if result is None:
-                failed.append(name)
-                continue
-            counts[name] = len(result)
-            for domain in result:
-                domains[domain].add(name)
-    # First keep multi-feed entries; then sample consistently across single-feed domains.
-    import hashlib
-    order = sorted(domains, key=lambda d: (-len(domains[d]), hashlib.sha256(d.encode()).digest()))
-    return {"domains": tuple(sorted((d, tuple(sorted(domains[d]))) for d in order[:LIMIT])),
-            "eligible":len(domains), "counts":counts, "failed":failed,
-            "checked":datetime.now(timezone.utc).isoformat(timespec="seconds")}
+class Directory:
+    """Disk-backed snapshot of domains only, readable from any Streamlit session thread."""
+    def __init__(self):
+        self._temp = tempfile.TemporaryDirectory(prefix="publisher-signal-domains-")
+        self._path = Path(self._temp.name) / "domains.sqlite"
+        self.checked = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self.counts, self.failed, self.total = {}, {}, 0
+
+    def _db(self):
+        return sqlite3.connect(self._path)
+
+    def query(self, term="", feed="", *, page=1, page_size=100, only_count=False):
+        term = str(term).lower()[:100]
+        page_size = max(1, min(100, int(page_size)))
+        filtered = "instr(domain, ?) > 0" if term else "1"
+        args = [term] if term else []
+        if feed:
+            filtered += " AND mask & ? != 0"
+            args.append(1 << tuple(SOURCES).index(feed) if feed in SOURCES else 0)
+        with closing(self._db()) as db:
+            count = (db.execute("SELECT count(*) FROM directory WHERE " + filtered, args).fetchone()[0]
+                     if term or feed else self.total)
+            if only_count or not count:
+                return count, []
+            page = max(1, min(int(page), (count - 1) // page_size + 1))
+            result = db.execute("SELECT domain, mask FROM directory WHERE " + filtered
+                                + " ORDER BY domain LIMIT ? OFFSET ?", (*args,page_size,(page-1)*page_size))
+            return count, [(domain, ", ".join(name for i, name in enumerate(SOURCES)
+                                                if mask & (1 << i))) for domain, mask in result]
+
+
+def build_directory(opener=open_feed, sources=None):
+    requested = tuple(SOURCES) if sources is None else tuple(sources)
+    if any(name not in SOURCES for name in requested):
+        raise ValueError("Unknown source")
+    with opener(PSL, 500_000) as stream:
+        # PSL is small. Keep independent limits in the transport and parser.
+        suffixes = Suffixes(b"".join(iter(lambda: stream.read(65536), b"")).decode("utf-8"))
+    directory = Directory()
+    with closing(directory._db()) as db:
+        db.execute("CREATE TABLE directory (domain TEXT PRIMARY KEY, mask INTEGER NOT NULL) WITHOUT ROWID")
+        db.execute("CREATE TEMP TABLE current_feed (domain TEXT PRIMARY KEY) WITHOUT ROWID")
+        # Load smaller sources first. Each feed commits independently; partial reads are discarded.
+        for name in requested:
+            mask = 1 << tuple(SOURCES).index(name)
+            try:
+                with db, opener(SOURCES[name], 160_000_000 if name == LARGE_FEED else 8_000_000) as stream:
+                    db.execute("DELETE FROM current_feed")
+                    db.executemany("INSERT OR IGNORE INTO current_feed VALUES (?)",
+                                   ((d,) for d in _domains(stream, suffixes)))
+                    count = db.execute("SELECT count(*) FROM current_feed").fetchone()[0]
+                    if not count:
+                        raise ValueError("Feed did not contain eligible domains")
+                    db.execute("INSERT INTO directory SELECT domain, ? FROM current_feed WHERE 1 "
+                               "ON CONFLICT(domain) DO UPDATE SET mask = directory.mask | excluded.mask", (mask,))
+                directory.counts[name] = count
+            except (OSError, ValueError, JSONError) as exc:
+                directory.failed[name] = type(exc).__name__
+        directory.total = db.execute("SELECT count(*) FROM directory").fetchone()[0]
+    return directory
+
