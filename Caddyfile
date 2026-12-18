@@ -1,0 +1,17 @@
+{
+	admin off
+	auto_https off
+}
+http://:{$PORT:10000} {
+	basic_auth {
+		archana {env.PUBLISHER_SIGNAL_PASSWORD_HASH}
+	}
+	header {
+		Cache-Control "private, no-store"
+		X-Robots-Tag "noindex, nofollow"
+		Referrer-Policy "no-referrer"
+	}
+	reverse_proxy 127.0.0.1:8501 {
+		header_up -Authorization
+	}
+}

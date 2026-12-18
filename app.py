@@ -1,3 +1,4 @@
+import os
 import streamlit as st
 from signal_engine import Desk
 from evidence_library import Bookmarks, HUBS, KINDS
@@ -6,7 +7,7 @@ st.set_page_config(page_title="Publisher Signal",page_icon="📡")
 st.title("Publisher Signal")
 st.caption("Research an app or publisher using public evidence. Drafts only.")
 analysis_tab,library_tab=st.tabs(["Analyze","Evidence library"])
-book=Bookmarks()
+book=Bookmarks(os.environ.get("PUBLISHER_SIGNAL_DB", "publisher_signal.sqlite"))
 with analysis_tab:
     with st.form("research"):
         target=st.text_input("App store URL, bundle ID, or company name",max_chars=250)
@@ -98,3 +99,13 @@ with library_tab:
         st.caption(f"{item['publisher']} · {item['kind']} · {item['published'] or 'date unknown'} · {item['tag']}")
         if item["note"]:
             st.write(item["note"])
+
+    with st.expander("Back up or restore your links"):
+        st.caption("On Render Free, saved links can disappear when the service sleeps or restarts. Download a backup after making changes.")
+        st.download_button("Download bookmark backup",book.backup(),file_name="publisher-signal-bookmarks.json",mime="application/json")
+        upload=st.file_uploader("Restore from a backup",type=["json"])
+        if st.button("Restore saved links",disabled=upload is None):
+            try:
+                st.success(f"Restored {book.restore(upload.getvalue())} new links. Existing links were kept.")
+            except ValueError as error:
+                st.error(str(error))

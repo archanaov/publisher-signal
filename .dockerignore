@@ -1,0 +1,10 @@
+*
+!requirements.txt
+!app.py
+!appgoblin.py
+!evidence_library.py
+!pitch.py
+!signal_engine.py
+!Caddyfile
+!launch-render.sh
+!Dockerfile
