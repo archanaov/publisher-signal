@@ -4,6 +4,11 @@ import streamlit as st
 from signal_engine import Desk
 from evidence_library import Bookmarks, KINDS
 from source_catalog import CATALOG, CATEGORIES, catalog_search, catalog_matches
+from domain_library import LIMIT, SOURCES, build_directory
+
+@st.cache_data(ttl=3600, max_entries=1, show_spinner=False)
+def load_domain_directory():
+    return build_directory()
 
 st.set_page_config(page_title="Publisher Signal",page_icon="📡")
 st.title("Publisher Signal")
@@ -128,6 +133,37 @@ with analysis_tab:
                     st.link_button(item["title"],item["url"])
                     st.caption(f"{item['kind']} · reviewed {item['reviewed']} · {item['note']}")
 with library_tab:
+    with st.expander("Publisher domain directory (10,000 target)"):
+        st.caption("Publisher domains from public sellers.json feeds. Discovery leads only, not verified websites, app owners, live integrations, or evidence for a pitch. The app does not crawl these domains.")
+        if st.button("Load publisher domains"):
+            try:
+                with st.spinner("Reading the published seller feeds…"):
+                    snapshot = load_domain_directory()
+                if snapshot["domains"]:
+                    st.session_state["domain_snapshot"] = snapshot
+                else:
+                    st.warning("No eligible domains loaded. Any previous result was kept.")
+            except (OSError, ValueError):
+                st.warning("The directory could not be refreshed. Any previous result was kept.")
+        snapshot = st.session_state.get("domain_snapshot")
+        if snapshot:
+            entries = snapshot["domains"]
+            st.write(f"**{len(entries):,} distinct domains** · {snapshot['eligible']:,} eligible across available feeds")
+            st.caption(f"Checked {snapshot['checked']} UTC. Showing up to {LIMIT:,}, prioritizing domains listed by multiple feeds.")
+            if snapshot["failed"]:
+                st.warning("Unavailable feeds: " + ", ".join(snapshot["failed"]))
+            feed = st.selectbox("Filter by declared seller feed", ("All feeds", *SOURCES))
+            term = st.text_input("Search publisher domains", max_chars=100).strip().casefold()
+            matches = [(d, ", ".join(refs)) for d, refs in entries
+                       if term in d and (feed == "All feeds" or feed in refs)]
+            st.caption(f"{len(matches):,} matches")
+            if matches:
+                pages = (len(matches) + 99) // 100
+                page = st.selectbox("Domain page", range(1, pages + 1))
+                st.dataframe([{"Domain": d, "Listed by": refs} for d, refs in matches[(page-1)*100:page*100]],
+                             hide_index=True, use_container_width=True)
+            for name, url in SOURCES.items():
+                st.link_button(f"{name} transparency feed", url)
     st.subheader("Reviewed public sources")
     st.caption("Publisher case studies, app monetization, measurement, funding, technical references and public LinkedIn links. Links only; the app does not scrape LinkedIn or copy articles.")
     category=st.selectbox("Source topic",("All topics",*CATEGORIES))
