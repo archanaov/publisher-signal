@@ -3,6 +3,7 @@
 !app.py
 !appgoblin.py
 !evidence_library.py
+!source_catalog.py
 !pitch.py
 !signal_engine.py
 !Caddyfile

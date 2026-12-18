@@ -2,7 +2,7 @@
 import json
 import re
 import time
-from pitch import suggest, clean
+from pitch import ranked_suggest, clean
 from appgoblin import signals
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
@@ -110,6 +110,19 @@ def source_rows(result):
                        "date":row.get("publish_date"), "_text":"\n".join(excerpts)[:8500]})
     return output
 
+def store_signals(text):
+    found=[]
+    patterns=(
+        (r"watch (?:an |a video )?ads?(?: video)? (?:to|for) (?:get |earn |unlock |receive )?(?:a |extra |more )?hints?", "watch an ad for a hint"),
+        (r"watch (?:an |a video )?ads?(?: video)? (?:to|for) (?:get |earn |receive )?(?:extra |more )?coins", "watch an ad for coins"),
+        (r"watch (?:an |a video )?ads?(?: video)? to (?:revive|continue the run)", "watch an ad to continue a run"),
+    )
+    for pattern, label in patterns:
+        if re.search(pattern,text,re.I):
+            found.append(label)
+    return {"iap_disclosed":bool(re.search(r"in[- ]app purchases",text,re.I)),
+            "placement_evidence":found}
+
 def exact_listing(rows, ident):
     for row in rows:
         u = urlsplit(row["url"])
@@ -117,11 +130,11 @@ def exact_listing(rows, ident):
                 and parse_qs(u.query).get("id") == [ident]):
             match = re.search(r"\[([^\]\n]{2,100})\]\(https://play\.google\.com/store/apps/(?:dev\?id=|developer\?id=)", row["_text"])
             if match:
-                return {"app":row["title"].split(" - Apps on Google Play")[0], "publisher":match.group(1), "source":row["url"], "ads_disclosed":"contains ads" in row["_text"].lower()}
+                return {"app":row["title"].split(" - Apps on Google Play")[0], "publisher":match.group(1), "source":row["url"], "ads_disclosed":"contains ads" in row["_text"].lower(), **store_signals(row["_text"])}
         if u.netloc == "apps.apple.com" and u.path.endswith("/id"+ident):
             match = re.search(r"Developer\s*\n+\s*([^\n]{2,100})",row["_text"])
             if match:
-                return {"app":row["title"].split(" - App Store")[0],"publisher":match.group(1),"source":row["url"],"ads_disclosed":False}
+                return {"app":row["title"].split(" - App Store")[0],"publisher":match.group(1),"source":row["url"],"ads_disclosed":False, **store_signals(row["_text"])}
     for row in rows:
         u=urlsplit(row["url"])
         if u.netloc != "play.google.com" or u.path not in {"/store/apps/developer","/store/apps/dev"}:
@@ -145,7 +158,7 @@ def u_is_index(url):
 class Desk:
     def __init__(self, client_factory=Search):
         self.client_factory=client_factory
-    def research(self, value):
+    def research(self, value, recipient_focus=None):
         ident=normalize(value)
         started=time.monotonic()
         out={"input":ident,"identity":None,"evidence":[],"appgoblin":None,"status":"identity_unverified","errors":[],"searches":0}
@@ -171,7 +184,7 @@ class Desk:
             else:
                 lookup_name=name
             out["searches"]+=1
-            hits=source_rows(client.search("Find public ad-tech partner case studies about this exact publisher or app. Prefer monetization experiments and disclosed formats; clearly separate acquisition studies. Company and product evidence only, not individuals.",[f"{lookup_name} ad monetization case study",f"{lookup_name} user acquisition case study",f"{brand} ad revenue case study"]))
+            hits=source_rows(client.search("Find public ad-tech partner case studies about this exact publisher or app. Prefer monetization experiments and disclosed formats; clearly separate acquisition studies. Company and product evidence only, not individuals.",[f"{lookup_name} ad monetization case study",f"{lookup_name} user acquisition case study",f"{brand} ad revenue case study",f"{lookup_name} app studio funding announcement publisher newsroom"]))
             if not hits and out["identity"]:
                 out["errors"].append("No case-study search results returned.")
             def collect(rows):
@@ -194,9 +207,12 @@ class Desk:
                     rankings=bool(re.search(r"top grossing|top \d+|leaderboard|rankings",row["title"],re.I))
                     case=case or (title_entity and title_outcome and not rankings)
                     if not case or rankings or u_is_index(row["url"]):
+                        funding=bool(re.search(r"(?:funding round|series [abc]|raises|raised|investment)",row["title"],re.I))
+                        if funding and title_entity and not rankings and len(out["evidence"])<8:
+                            out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],"kind":"Funding lead: verify with the company or investor","scope":lookup_name,"exact_app":False,"monetization":False,"acquisition":False,"context_only":True})
                         continue
                     acquisition=bool(re.search(r"user acquisition|\bROAS\b|cost[ -]per[ -]install|on.device installs|app installs|retargeting|install volume|user growth",row["title"]+" "+row["_text"],re.I))
-                    yield_signal=bool(re.search(r"ad revenue|\barpdau\b|ad fill|\becpm\b|in.app ad monetization|CPMs?|fill rates?",row["title"]+" "+row["_text"],re.I))
+                    yield_signal=bool(re.search(r"ad revenue|\barpdau\b|ad fill|\becpm\b|in.app ad monetization|\bCPMs?\b|fill rates?",row["title"]+" "+row["_text"],re.I))
                     kind="Mixed: acquisition and monetization signals" if acquisition and yield_signal else "Potential monetization case" if yield_signal else "Acquisition case" if acquisition else "Case study: scope unverified"
                     app=(out["identity"] or {}).get("app", name)
                     full_app=clean(app)
@@ -219,7 +235,7 @@ class Desk:
             out["status"]="company_evidence" if out["identity"] else "company_name_not_verified"
             if out["identity"] and is_id:
                 out["appgoblin"]=signals(ident)
-            out["recommendation"]=suggest(out["identity"],out["evidence"])
+            out["recommendation"]=ranked_suggest(out["identity"],out["evidence"],out["appgoblin"],recipient_focus)
             out["pitch"]=(out["recommendation"] or {}).get("opener")
             for item in out["evidence"]:
                 item.pop("_text", None)
@@ -227,6 +243,8 @@ class Desk:
             out["errors"].append(str(e))
             out["status"]="partial_search_failure" if out["identity"] else "search_failure"
         finally:
+            for item in out["evidence"]:
+                item.pop("_text",None)
             out["elapsed_sec"]=round(time.monotonic()-started,2)
         return out
 

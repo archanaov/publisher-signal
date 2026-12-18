@@ -1,7 +1,8 @@
 import os
 import streamlit as st
 from signal_engine import Desk
-from evidence_library import Bookmarks, HUBS, KINDS
+from evidence_library import Bookmarks, KINDS
+from source_catalog import CATALOG, CATEGORIES, catalog_search, catalog_matches
 
 st.set_page_config(page_title="Publisher Signal",page_icon="📡")
 st.title("Publisher Signal")
@@ -11,12 +12,13 @@ book=Bookmarks(os.environ.get("PUBLISHER_SIGNAL_DB", "publisher_signal.sqlite"))
 with analysis_tab:
     with st.form("research"):
         target=st.text_input("App store URL, bundle ID, or company name",max_chars=250)
+        focus=st.selectbox("Recipient focus (optional)",["Not specified","Ad monetization","Product / engineering","Business / partnerships"])
         submit=st.form_submit_button("Research")
     if submit:
         st.session_state.pop("brief",None)
         try:
             with st.spinner("Checking the store and partner case studies…"):
-                st.session_state.brief=Desk().research(target)
+                st.session_state.brief=Desk().research(target,recipient_focus=focus)
         except ValueError as error:
             st.error(str(error))
     if "brief" in st.session_state:
@@ -46,13 +48,18 @@ with analysis_tab:
             for category,companies in sdk.get("detections",{}).items():
                 st.write(f"SDK detection ({category}): " + ", ".join(companies))
             if sdk.get("detections"):
-                st.caption(sdk["interpretation"])
+                st.caption(f"{sdk.get('ad_vendor_count',0)} distinct detected ad vendors, not a count of live SDKs. "+sdk["interpretation"])
+            charts=summaries.get("charts",{})
+            if charts.get("markets"):
+                with st.expander("Historical chart visibility"):
+                    st.caption(charts["interpretation"])
+                    st.write(charts["markets"])
             weeks=summaries.get("weekly_global_estimates",{}).get("weeks")
             if weeks:
                 with st.expander("AppGoblin weekly estimates"):
                     st.caption("Modeled figures, not publisher-reported traffic or revenue.")
                     st.dataframe(weeks)
-        st.subheader("Public partner evidence")
+        st.subheader("Public evidence")
         for item in r["evidence"]:
             st.link_button(item["title"], item["source"])
             st.caption(f"{item['kind']} · {item['scope']} · published {item['date'] or 'date not confirmed'}")
@@ -62,10 +69,23 @@ with analysis_tab:
             rec=r["recommendation"]
             st.subheader(rec["angle"])
             st.write(rec["why"])
-            st.link_button("Evidence behind this opener",rec["source"])
+            for j,source in enumerate(rec.get("sources") or [rec["source"]],1):
+                st.link_button(f"Evidence behind this opener {j}",source)
+            if rec.get("alternatives"):
+                with st.expander("Other angles considered"):
+                    for option in rec["alternatives"]:
+                        st.write(f"{option['angle']}: {option['why']}")
+                        st.link_button("Source for "+option["angle"],option["source"])
+            st.caption("Exact ad placements are named only when a source documents them. Store ad disclosures do not prove a specific placement.")
             st.text_area("Draft only", r["pitch"],height=150)
         st.caption(f"{r['searches']} search calls · {r['elapsed_sec']} s")
         if r["identity"]:
+            cat=catalog_matches(r["identity"]["app"],r["identity"]["publisher"])
+            if cat:
+                with st.expander("Matching links from the evidence library"):
+                    for category,name,url,scope,tag in cat:
+                        st.link_button(name,url)
+                        st.caption(scope)
             saved=book.find(r["identity"]["publisher"])
             if saved:
                 st.subheader("Your reviewed source links")
@@ -73,11 +93,20 @@ with analysis_tab:
                     st.link_button(item["title"],item["url"])
                     st.caption(f"{item['kind']} · reviewed {item['reviewed']} · {item['note']}")
 with library_tab:
-    st.subheader("Where to find useful evidence")
-    for name,url,purpose in HUBS:
-        st.link_button(name,url)
-        st.caption(purpose)
-    st.caption("Live search still looks beyond these hubs. This library stores your reviewed direct links and notes, not scraped pages or saved search results.")
+    st.subheader("Reviewed public sources")
+    st.caption("Publisher case studies, app monetization, measurement, funding, technical references and public LinkedIn links. Links only; the app does not scrape LinkedIn or copy articles.")
+    category=st.selectbox("Source topic",("All topics",*CATEGORIES))
+    source_query=st.text_input("Search the source catalog",max_chars=150)
+    visible=catalog_search(source_query,category)
+    st.caption(f"{len(visible)} of {len(CATALOG)} catalog links")
+    for group in CATEGORIES:
+        entries=[row for row in visible if row[0]==group]
+        if entries:
+            with st.expander(f"{group} ({len(entries)})",expanded=category==group):
+                for _,name,url,purpose,tag in entries:
+                    st.link_button(name,url)
+                    st.caption(purpose)
+    st.caption("Analyze still runs live web research outside this catalog. Bookmarks below are your private notes, separate from the catalog.")
     with st.form("add_bookmark"):
         st.subheader("Save a reviewed source")
         title=st.text_input("Article title")

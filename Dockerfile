@@ -7,7 +7,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
  && useradd --create-home --uid 10001 signal \
  && mkdir /var/lib/publisher-signal \
  && chown signal:signal /var/lib/publisher-signal
-COPY app.py appgoblin.py evidence_library.py pitch.py signal_engine.py Caddyfile launch-render.sh ./
+COPY app.py appgoblin.py evidence_library.py source_catalog.py pitch.py signal_engine.py Caddyfile launch-render.sh ./
 ENV HOME=/home/signal PYTHONUNBUFFERED=1 PUBLISHER_SIGNAL_DB=/var/lib/publisher-signal/bookmarks.sqlite
 USER signal
 EXPOSE 10000

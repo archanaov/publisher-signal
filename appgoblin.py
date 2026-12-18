@@ -14,6 +14,7 @@ ROUTES = {
     "summary": "",
     "sdk_scan": "/sdks",
     "weekly_global_estimates": "/global-metrics-history",
+    "charts": "/ranks",
 }
 METRIC_FIELDS = {
     "monthly_active_users": "Estimated monthly active users",
@@ -78,7 +79,20 @@ def extract_summary(obj,label):
                     if type(v) in {int,float} and 0<=v<10**13:
                         row[key.replace("_"," ").title()]=v
                 if len(row)>1: rows.append(row)
-        return {"recognized":bool(rows),"weeks":sorted(rows,key=lambda v:v["Week beginning"],reverse=True)[:8]}
+        return {"recognized":bool(rows),"weeks":sorted(rows,key=lambda v:v["Week beginning"],reverse=True)[:10]}
+    if label=="charts":
+        accepted={"IN":"India","ID":"Indonesia","VN":"Vietnam","TH":"Thailand",
+                  "PH":"Philippines","MY":"Malaysia","JP":"Japan","KR":"South Korea",
+                  "BR":"Brazil","MX":"Mexico","US":"United States"}
+        ranks={}
+        for row in obj if isinstance(obj,list) else []:
+            if not isinstance(row,dict): continue
+            country=accepted.get(str(row.get("country","")).upper())
+            rank=row.get("best_rank")
+            if country and type(rank) is int and 1<=rank<=100:
+                ranks[country]=min(rank,ranks.get(country,100))
+        return {"recognized":bool(ranks),"markets":ranks,
+                "interpretation":"Best chart position over the provider’s historical window; not traffic share, impression volume, or current rank."}
     if not isinstance(obj,dict):
         return {"recognized":False}
     nested=[obj]+[obj[k] for k in ("app","data","metrics","app_metrics") if isinstance(obj.get(k),dict)]
@@ -98,5 +112,5 @@ def extract_summary(obj,label):
                 if not re.search(r"mediation|ad network",label,re.I) or not isinstance(companies,dict):
                     continue
                 detections[label]=list(companies)[:10]
-        return {"recognized":bool(detections),"detections":detections,"interpretation":"Detected code does not establish live mediation or serving."}
+        return {"recognized":bool(detections),"detections":detections,"ad_vendor_count":len({name for category,companies in cats.items() if isinstance(companies,dict) and re.search(r"mediation|ad network",category,re.I) for name in companies}) if isinstance(cats,dict) else 0,"interpretation":"Detected code does not establish live mediation or serving."}
     return {"recognized":False,"interpretation":"Weekly modeled values are not publisher-reported traffic."}

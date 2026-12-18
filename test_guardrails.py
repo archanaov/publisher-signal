@@ -29,12 +29,14 @@ class AppGoblinSchema(unittest.TestCase):
             return {
                 "":{"store_id":ident,"installs_weekly":23,"weekly_active_users":60},
                 "/sdks":{"company_categories":{"Mediation Platforms":{"example.net":{}}}},
+                "/ranks":[{"country":"IN","best_rank":11}],
                 "/global-metrics-history":[{"week_start":"2026-12-01T00:00:00","weekly_installs":23,"weekly_ad_revenue":5}],
             }[suffix]
         result=signals("a.b","a"*40,True,example)
         self.assertEqual(result["summaries"]["summary"]["metrics"]["Estimated weekly installs"],23)
         self.assertEqual(result["summaries"]["weekly_global_estimates"]["weeks"][0]["Weekly Ad Revenue"],5)
         self.assertIn("example.net",result["summaries"]["sdk_scan"]["detections"]["Mediation Platforms"])
+        self.assertEqual(result["summaries"]["charts"]["markets"],{"India":11})
     def test_cross_app_response_is_rejected(self):
         result=signals("a.b","a"*40,True,lambda *_:{"store_id":"c.d","installs_weekly":999})
         self.assertEqual(result["calls"],1)
