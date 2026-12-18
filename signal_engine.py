@@ -4,6 +4,7 @@ import re
 import time
 from pitch import ranked_suggest, clean
 from appgoblin import signals
+from source_catalog import catalog_matches
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
@@ -120,8 +121,17 @@ def store_signals(text):
     for pattern, label in patterns:
         if re.search(pattern,text,re.I):
             found.append(label)
+    size=re.search(r"(?:^|\n)\s*(?:App size|Download size|Size)\s*[: ]*\s*(\d+(?:\.\d+)?\s*(?:MB|GB))\b",text,re.I)
+    review_part=re.split(r"(?:^|\n)\s*#{0,6}\s*(?:Ratings and reviews|User reviews|Ratings & Reviews)\s*(?:\n|$)",text,maxsplit=1,flags=re.I)
+    keywords=[]
+    if len(review_part)==2:
+        body=re.split(r"(?:^|\n)\s*#{1,6}\s+",review_part[1],maxsplit=1)[0][:2500]
+        for term,pattern in (("crashes",r"\bcrash(?:es|ed|ing)?\b"),("lag",r"\blag(?:s|ging|gy)?\b"),("ANRs",r"\b(?:anrs?|app not responding)\b")):
+            if re.search(pattern,body,re.I):
+                keywords.append(term)
     return {"iap_disclosed":bool(re.search(r"in[- ]app purchases",text,re.I)),
-            "placement_evidence":found}
+            "placement_evidence":found,"listing_size":size.group(1) if size else None,
+            "review_keywords":keywords}
 
 def exact_listing(rows, ident):
     for row in rows:
@@ -207,7 +217,7 @@ class Desk:
                     rankings=bool(re.search(r"top grossing|top \d+|leaderboard|rankings",row["title"],re.I))
                     case=case or (title_entity and title_outcome and not rankings)
                     if not case or rankings or u_is_index(row["url"]):
-                        funding=bool(re.search(r"(?:funding round|series [abc]|raises|raised|investment)",row["title"],re.I))
+                        funding=bool(re.search(r"\b(?:funding round|series [abc]|raises|raised|investment)\b",row["title"],re.I))
                         if funding and title_entity and not rankings and len(out["evidence"])<8:
                             out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],"kind":"Funding lead: verify with the company or investor","scope":lookup_name,"exact_app":False,"monetization":False,"acquisition":False,"context_only":True})
                         continue
@@ -226,6 +236,19 @@ class Desk:
                         break
             collect(hits)
             if out["identity"] and not any(r["monetization"] for r in out["evidence"]):
+                # At most one verified, target-matched case bookmark is tried, within the existing budget.
+                known={r["source"].rstrip("/") for r in out["evidence"]}
+                matches=catalog_matches(out["identity"]["app"],out["identity"]["publisher"])
+                first=next((url for category,_,url,_,_ in matches if category=="Publisher case studies"
+                            and url.rstrip("/") not in known),None)
+                if first and hasattr(client,"fetch") and out["searches"]<4:
+                    try:
+                        out["searches"]+=1
+                        collected=client.fetch(first,"Only the publisher, title, date, documented ad formats and distinction between acquisition or monetization.")
+                        collect(source_rows(collected))
+                    except RuntimeError as err:
+                        out["errors"].append(str(err))
+            if out["identity"] and out["searches"]<4 and not any(r["monetization"] for r in out["evidence"]):
                 try:
                     out["searches"]+=1
                     alternate=client.search("Find publisher-side monetization case studies reporting ad revenue, CPM or fill for this app. Prefer the supply partner’s own article. Exclude acquisition campaigns and individual profiles.",[f"{lookup_name} ad fill case study",f"{brand} bidding monetization",f"{lookup_name} publisher ad CPM"])

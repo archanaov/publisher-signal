@@ -1,4 +1,5 @@
 import os
+from urllib.parse import urlsplit
 import streamlit as st
 from signal_engine import Desk
 from evidence_library import Bookmarks, KINDS
@@ -13,12 +14,28 @@ with analysis_tab:
     with st.form("research"):
         target=st.text_input("App store URL, bundle ID, or company name",max_chars=250)
         focus=st.selectbox("Recipient focus (optional)",["Not specified","Ad monetization","Product / engineering","Business / partnerships"])
+        with st.expander("Optional contact context"):
+            context=st.text_input("One sentence you verified about the recipient",max_chars=220,
+                                  help="Use relevant work or a recent public achievement. This field does not leave the app or get saved to the library.")
+            context_url=st.text_input("Public source for that sentence",max_chars=400)
         submit=st.form_submit_button("Research")
     if submit:
         st.session_state.pop("brief",None)
         try:
             with st.spinner("Checking the store and partner case studies…"):
                 st.session_state.brief=Desk().research(target,recipient_focus=focus)
+                brief=st.session_state.brief
+                if context.strip() and brief.get("pitch"):
+                    try:
+                        u=urlsplit(context_url.strip())
+                        allowed=u.scheme=="https" and bool(u.hostname) and not u.username and not u.password
+                    except ValueError:
+                        allowed=False
+                    if allowed:
+                        brief["pitch"]=context.strip().rstrip(".")+"."+chr(10)*2+brief["pitch"]
+                        brief["contact_context_source"]=u.geturl()
+                    else:
+                        brief["contact_context_missing_source"]=True
         except ValueError as error:
             st.error(str(error))
     if "brief" in st.session_state:
@@ -59,6 +76,20 @@ with analysis_tab:
                 with st.expander("AppGoblin weekly estimates"):
                     st.caption("Modeled figures, not publisher-reported traffic or revenue.")
                     st.dataframe(weeks)
+        if r["identity"]:
+            with st.expander("App audit: what we could verify"):
+                i=r["identity"]
+                st.write("Ads: disclosed in store" if i["ads_disclosed"] else "Ads: not verified")
+                st.write("In-app purchases: disclosed in store" if i.get("iap_disclosed") else "In-app purchases: not verified")
+                st.write("Documented ad sections: " + (", ".join(i.get("placement_evidence",[])) or "none found in the listing"))
+                st.write("Listed app size: " + (i.get("listing_size") or "not available in the verified listing"))
+                flags=i.get("review_keywords",[])
+                if flags:
+                    st.write("Performance terms surfaced in the retrieved review section: " + ", ".join(flags))
+                    st.caption("Unverified review text is not a current crash, lag or ANR diagnosis. Check publisher telemetry and reproduce before citing.")
+                else:
+                    st.write("Review performance complaints: not verified in the retrieved listing text")
+                st.caption("Active SDK usage, current mediation, ad load and placement-level eCPM require publisher confirmation.")
         st.subheader("Public evidence")
         for item in r["evidence"]:
             st.link_button(item["title"], item["source"])
@@ -77,7 +108,11 @@ with analysis_tab:
                         st.write(f"{option['angle']}: {option['why']}")
                         st.link_button("Source for "+option["angle"],option["source"])
             st.caption("Exact ad placements are named only when a source documents them. Store ad disclosures do not prove a specific placement.")
-            st.text_area("Draft only", r["pitch"],height=150)
+            if r.get("contact_context_source"):
+                st.link_button("Source you supplied for the contact context",r["contact_context_source"])
+            if r.get("contact_context_missing_source"):
+                st.caption("The contact sentence was left out because its public source link was missing.")
+            st.text_area("Draft only", r["pitch"],height=180)
         st.caption(f"{r['searches']} search calls · {r['elapsed_sec']} s")
         if r["identity"]:
             cat=catalog_matches(r["identity"]["app"],r["identity"]["publisher"])

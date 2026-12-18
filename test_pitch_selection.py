@@ -34,15 +34,28 @@ class Selection(unittest.TestCase):
         result=ranked_suggest(self.app,[],self.ag)
         self.assertIn("If AdMob is still",result["opener"])
         self.assertNotIn("India",result["opener"])
+    def test_performance_count_only_from_exact_listing_review_section(self):
+        v=store_signals("Marketing says fewer crashes.\nDownload size: 29 MB\n## Ratings and reviews\nOne review: lag.\n## Developer")
+        self.assertEqual(v["review_keywords"],["lag"])
+        self.assertEqual(v["listing_size"],"29 MB")
+        self.assertEqual(store_signals("Marketing says fewer crashes.")["review_keywords"],[])
     def test_incomplete_and_conflicting_trends(self):
         rows=trend()
         self.assertIsNone(trend_snapshot(rows[:-1]))
         self.assertIsNone(trend_snapshot(rows+[dict(rows[0],**{"Weekly Installs":999})]))
+    def test_acquisition_study_and_sdk_work_together_without_claiming_yield(self):
+        self.ag["summaries"].pop("weekly_global_estimates")
+        case={"scope":"Example Game","_text":"ROAS and payback after installs","monetization":False,"acquisition":True,
+              "exact_app":True,"date":None,"source":"https://example.net/study"}
+        got=ranked_suggest(self.app,[case],self.ag)
+        self.assertEqual(got["angle"],"Improve acquisition payback without more ads")
+        self.assertIn("If AdMob is still",got["opener"])
+        self.assertEqual(len(got["sources"]),3)
     def test_chart_is_not_traffic_share(self):
         self.ag["summaries"].pop("weekly_global_estimates")
         self.ag["summaries"]["charts"]={"markets":{"India":6,"United States":1}}
         got=ranked_suggest(self.app,[],self.ag)
-        self.assertIn("If that’s a market",got["opener"])
+        self.assertIn("If India is still a priority",got["opener"])
         self.assertIn("charted in India",got["opener"])
         self.assertNotIn("traffic",got["opener"])
     def test_funding_cannot_be_a_yield_claim(self):

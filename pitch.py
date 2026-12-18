@@ -81,6 +81,8 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
     weeks=summaries.get("weekly_global_estimates",{}).get("weeks",[])
     sdk=summaries.get("sdk_scan",{}).get("detections",{})
     app=identity["app"]
+    if ":" in app and len(app.split(":",1)[0].strip())>=4:
+        app=app.split(":",1)[0].strip()
     base=identity.get("source")
     ag=report.get("source")
     tr=trend_snapshot(weeks)
@@ -122,6 +124,13 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
         options.append(_option("Monetize recent install growth",69,
           f"AppGoblin modeled installs up {tr['installs']:.0%} in four complete weeks versus the previous four. This is a growth clue, not measured payback or country traffic.",
           f"AppGoblin’s recent install trend for {app} caught my eye. As new users come in, would it be useful to compare what your existing ads earn in the markets you’re growing in? TapMind brings regional advertiser demand alongside programmatic bids, without needing more ad slots. Open to 15 minutes?",ag,extra=(base,)))
+    payback=next((c for c in evidence if not c.get("context_only") and c.get("acquisition")
+                  and (c.get("exact_app") or clean(c.get("scope",""))==clean(app))
+                  and re.search(r"payback|recoup|paid back|\broas\b", c.get("_text",""),re.I)),None)
+    if ad and admob and payback:
+        options.append(_option("Improve acquisition payback without more ads",79,
+              "An acquisition case for this app measures payback or ROAS. AppGoblin separately detected AdMob mediation code. Neither proves live mediation, higher eCPMs or incremental yield.",
+              f"I read the case study on acquisition payback for {app}. If AdMob is still your mediation setup, TapMind could bring regional demand through an extra waterfall partner, so you can see whether existing ads can recover more of the acquisition cost without increasing ad frequency. Open to 15 minutes to compare the economics?",payback["source"],extra=(ag,base)))
     if ad and admob:
         options.append(_option("AdMob waterfall fit",66,
           "AppGoblin detected AdMob mediation code. It does not establish live use, format, or whether a waterfall partner is needed.",
@@ -131,9 +140,14 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
     ranked_regions=[(market,pos) for market,pos in rank.items() if market in regional and pos<=30]
     if ad and ranked_regions:
         market,pos=min(ranked_regions,key=lambda x:(x[1],x[0]))
-        options.append(_option("Regional demand where the app has charted",76,
-          f"AppGoblin reports a historical best chart position of {pos} in {market}. That establishes chart visibility only; audience share, ad traffic and placement-level fill remain unknown.",
-          f"I noticed {app} has charted in {market}. If that’s a market you’re looking to monetize more effectively, TapMind can bring regional agency and brand budgets alongside programmatic demand. Open to 15 minutes to compare whether we could make your existing impressions work harder there?",ag,extra=(base,)))
+        corroboration=next((c for c in evidence if not c.get("context_only") and c.get("monetization")
+                            and c.get("source") and not c.get("exact_app")),None)
+        context=" I also saw your earlier work on ad yield." if corroboration else ""
+        options.append(_option("Regional demand where the app has charted",76+(3 if corroboration else 0),
+          f"AppGoblin reports a historical best chart position of {pos} in {market}. That establishes chart visibility only; audience share, ad traffic and placement-level fill remain unknown." +
+          (" A separate publisher case gives historical context, not evidence about this market." if corroboration else ""),
+          f"I noticed {app} has charted in {market}.{context} If {market} is still a priority, TapMind could bring demand from regional agencies and brands alongside programmatic bids. Open to 15 minutes to compare where we can add bids you don’t already see?",ag,
+          extra=(base,corroboration["source"]) if corroboration else (base,)))
     if ad and (paid or may_hybrid):
         options.append(_option("Protect purchases while improving ad yield",61,
           "The store discloses ads and in-app purchases." if paid else "The store discloses ads and AppGoblin models both ad and purchase revenue; actual mix is unverified.",
