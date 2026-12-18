@@ -1,0 +1,23 @@
+# Publisher Signal
+
+Standalone private Streamlit app for publisher ad-monetization research. It is not OSIE or App Research Finder. It doesn't search for people, contact anybody, or send outreach.
+
+## Start the app
+
+Requires Python 3.10+ and an internet connection. Install dependencies once: `python -m pip install -r requirements.txt`. Then start: `python -m streamlit run app.py --server.address 127.0.0.1`.
+
+Paste an Android package ID or an official store URL. Research runs only on submission. Android app identity must match an exact official listing or an official developer page that links to that exact listing. Apple IDs and company names are accepted for lookup but Android is the live-validated path.
+
+The default path is anonymous [Parallel MCP](https://docs.parallel.ai/integrations/mcp/quickstart). It uses 1–4 bounded search or fetch calls per lookup and does not accept a token, attempt a paid fallback, extract people, persist a corpus, or send messages. Rate limiting and ranking changes can produce a partial brief. A qualification question is deliberately shown instead of a confident pitch when only generic evidence is available.
+
+## Optional AppGoblin
+
+Off by default. The app links to the exact app's public report; this link does not supply data to the engine. The optional API adapter is not live validated. It must remain off unless the operator confirms their own personal free plan and intended use are allowed. It only calls documented app-level reads. It stops on payment, authorization or quota errors. No key is included in this package. When validating privately, configure the key via an environment secret, never by committing it or pasting it in chat. AppGoblin estimates are not analytics; SDK detections are not active mediation.
+
+## Verification
+
+`python -m unittest -v` runs guardrail tests. The Streamlit form was live-tested with CallApp, Fugo, X-FLOW, and Orbital Nine Games. Three produced differentiated pitches and Orbital Nine correctly stayed at qualification. CallApp was retested after adding the library. One run does not establish general source recall. Historical case studies do not prove a current partner relationship or a current problem. Acquisition outcomes are not ad-monetization outcomes. No provider output is sent to prospects.
+
+## Evidence library
+
+The library includes links to partner-run resource hubs (not a crawl allowlist). Independently reviewed direct article links and short original notes can be saved and searched by publisher, app, or market. Saved links also appear next to matching research briefs. The anonymous search tool is live only: snippets and previous results are not copied into the bookmark database. The app does not download publisher libraries, schedule a crawler, or copy article text. The local bookmark database is ignored by Git and must be backed up separately if used.

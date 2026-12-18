@@ -1,0 +1,102 @@
+"""Optional, read-only AppGoblin Free API adapter; no payment paths."""
+import json
+import os
+import re
+from urllib.parse import quote
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.error import HTTPError, URLError
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):
+        return None
+
+ROUTES = {
+    "summary": "",
+    "sdk_scan": "/sdks",
+    "weekly_global_estimates": "/global-metrics-history",
+}
+METRIC_FIELDS = {
+    "monthly_active_users": "Estimated monthly active users",
+    "mau": "Estimated monthly active users",
+    "monthly_installs": "Estimated monthly installs",
+    "installs_weekly": "Estimated weekly installs",
+    "installs_monthly": "Estimated monthly installs",
+    "weekly_active_users": "Estimated weekly active users",
+    "monthly_ad_revenue": "Estimated monthly ad revenue (USD)",
+    "monthly_iap_revenue": "Estimated monthly IAP revenue (USD)",
+}
+
+def signals(store_id, token=None, confirmed=False, retrieve=None):
+    url=f"https://appgoblin.info/apps/{quote(store_id,safe='')}"
+    if not re.fullmatch(r"(?:[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+|[0-9]{5,15})",store_id):
+        return {"status":"exact_app_id_required"}
+    if token is None:
+        token=os.environ.get("APPGOBLIN_API_KEY","")
+        confirmed=os.environ.get("APPGOBLIN_FREE_APPROVED")=="1"
+    if not confirmed or not token:
+        return {"status":"disabled","source":url}
+    if not re.fullmatch(r"[A-Za-z0-9._~-]{12,256}",token):
+        return {"status":"invalid_secret","source":url}
+    retrieve=retrieve or get
+    result={"status":"ok","source":url,"summaries":{},"calls":0,"errors":[]}
+    for label,suffix in ROUTES.items():
+        result["calls"]+=1
+        try:
+            obj=retrieve(store_id,suffix,token)
+            if label=="summary" and (not isinstance(obj,dict) or obj.get("store_id")!=store_id):
+                raise ValueError("AppGoblin response does not match the requested app.")
+            result["summaries"][label]=extract_summary(obj,label)
+        except HTTPError as e:
+            result["errors"].append(f"{label}: HTTP {e.code}")
+            result["status"]="partial" if result["summaries"] else "unavailable"
+            if e.code in {401,402,403,429}:
+                break
+        except (URLError, TimeoutError, ValueError):
+            result["errors"].append(f"{label}: source unavailable")
+            result["status"]="partial" if result["summaries"] else "unavailable"
+            break
+    return result
+
+def get(ident,suffix,token):
+    req=Request(f"https://appgoblin.info/api/v1/apps/{quote(ident,safe='')}{suffix}",
+                headers={"Authorization":"Bearer "+token,"Accept":"application/json"},method="GET")
+    with build_opener(NoRedirect()).open(req,timeout=12) as handle:
+        return json.loads(handle.read(1500000))
+
+def extract_summary(obj,label):
+    """Process recognized fields only, never treat a missing field as zero."""
+    if label=="weekly_global_estimates":
+        fields=("weekly_installs","weekly_active_users","weekly_ad_revenue","weekly_iap_revenue")
+        rows=[]
+        if isinstance(obj,list):
+            for item in obj:
+                if not isinstance(item,dict) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(item.get("week_start",""))[:10]):
+                    continue
+                row={"Week beginning":item["week_start"][:10]}
+                for key in fields:
+                    v=item.get(key)
+                    if type(v) in {int,float} and 0<=v<10**13:
+                        row[key.replace("_"," ").title()]=v
+                if len(row)>1: rows.append(row)
+        return {"recognized":bool(rows),"weeks":sorted(rows,key=lambda v:v["Week beginning"],reverse=True)[:8]}
+    if not isinstance(obj,dict):
+        return {"recognized":False}
+    nested=[obj]+[obj[k] for k in ("app","data","metrics","app_metrics") if isinstance(obj.get(k),dict)]
+    if label=="summary":
+        gathered={}
+        for item in nested:
+            for key,desc in METRIC_FIELDS.items():
+                value=item.get(key)
+                if type(value) in {int,float} and 0 <= value < 10**13:
+                    gathered[desc]=value
+        return {"recognized":bool(gathered),"metrics":gathered}
+    if label=="sdk_scan":
+        cats=obj.get("company_categories")
+        detections={}
+        if isinstance(cats,dict):
+            for label,companies in cats.items():
+                if not re.search(r"mediation|ad network",label,re.I) or not isinstance(companies,dict):
+                    continue
+                detections[label]=list(companies)[:10]
+        return {"recognized":bool(detections),"detections":detections,"interpretation":"Detected code does not establish live mediation or serving."}
+    return {"recognized":False,"interpretation":"Weekly modeled values are not publisher-reported traffic."}
