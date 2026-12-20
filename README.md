@@ -37,3 +37,16 @@ process and can be rebuilt after a restart. The first load depends on the feeds'
 availability and render time. A declaration is not evidence of live ad traffic,
 an app-to-domain match, or a current integration. The directory does not change
 publisher openers or replace independent source verification.
+
+### Read the article before making the claim
+
+Analyze searches for public partner and publisher articles on demand, outside the
+reviewed library. It then requests text for up to three selected article URLs
+through the free unauthenticated Parallel MCP service. The app tries one matched
+reviewed case link when available. No paid fallback is enabled. Search snippets
+by themselves are shown as leads and cannot drive source-specific claims.
+The article must contain the app or publisher and a relevant outcome. A title
+match alone is insufficient; inaccessible or mismatched pages are shown in
+**Article checks**. Article text is processed transiently and is not saved to
+the library or shown in full. Citations retain scope and dates when available.
+Old partner results are historical, not a current problem or performance promise.

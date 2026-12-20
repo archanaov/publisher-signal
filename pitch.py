@@ -25,6 +25,10 @@ def case_hook(case):
     if acquisition:
         if re.search(r"reengag|lapsed|former players|redownload",content,re.I):
             return ("Returning-player payback","The source documents re-acquisition, not in-app ad performance. Better ad yield is a proposed opportunity, not a finding.",f"I liked how {scope} used acquisition campaigns to bring former players back. Once those players return, could their existing ad impressions do more to cover the cost of winning them back? {DEMAND} Open to 15 minutes to see where that might make sense?")
+        if case.get("read_mode") in ("page text","article extract") and re.search(r"payback time|payback period|time to (?:payback|break even)|recoup",content,re.I):
+            return ("Acquisition payback",
+                    f"The article describes how {scope} assessed acquisition payback. It does not establish ad yield or the current mediation setup.",
+                    f"I read about how {scope} tracks acquisition payback. One thing worth looking at is whether the ads players already see could recover more of that cost, without changing ad frequency. {DEMAND} Open to 15 minutes to compare net revenue per ad request?")
         if re.search(r"on.device|install|user acquisition|payback",content,re.I):
             return ("Acquisition payback","The source measures user acquisition. No ad revenue uplift or current stack was verified.",f"I saw the work on growing installs for {scope}. If payback is a priority, one lever worth a look is what each existing ad request earns, not how many ads players see. {DEMAND} Would you be open to 15 minutes to compare where that could help?")
     return None

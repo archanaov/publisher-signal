@@ -5,12 +5,16 @@ import time
 from pitch import ranked_suggest, clean
 from appgoblin import signals
 from source_catalog import catalog_matches
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlsplit, urlunsplit
+from ipaddress import ip_address
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
 ENDPOINT = "https://mcp.parallel.ai/mcp?tools=web_search,web_fetch"
 PROTOCOL = "2025-03-26"
+RESEARCH_CALLS = 5
+ARTICLE_URLS = 3
+MAX_RESPONSE = 1_500_000
 PACKAGE = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+")
 APP_ID = re.compile(r"[0-9]{5,15}")
 
@@ -56,7 +60,13 @@ class Search:
                 self.session = response.headers.get("mcp-session-id") or self.session
                 if notification: return None
                 if response.headers.get_content_type() == "text/event-stream":
-                    for raw in response:
+                    remaining = MAX_RESPONSE
+                    deadline = time.monotonic() + 35
+                    while remaining > 0 and time.monotonic() < deadline:
+                        raw = response.readline(remaining + 1)
+                        if not raw or len(raw) > remaining:
+                            raise RuntimeError("Search response was empty or exceeded the read budget.")
+                        remaining -= len(raw)
                         if raw.startswith(b"data:"):
                             msg = json.loads(raw[5:])
                             if msg.get("id") == self.index:
@@ -64,7 +74,10 @@ class Search:
                     else:
                         raise RuntimeError("Search returned no matching response.")
                 else:
-                    msg = json.loads(response.read(1024*1024))
+                    raw = response.read(MAX_RESPONSE + 1)
+                    if len(raw) > MAX_RESPONSE:
+                        raise RuntimeError("Search response exceeded the read budget.")
+                    msg = json.loads(raw)
         except HTTPError as e:
             raise RuntimeError(f"Search provider returned HTTP {e.code}; no paid fallback used.") from None
         except (URLError, TimeoutError) as e:
@@ -78,6 +91,9 @@ class Search:
 
     def fetch(self,url,objective):
         return self.call("web_fetch",{"urls":[url],"objective":objective})
+
+    def fetch_articles(self, urls, objective):
+        return self.call("web_fetch", {"urls": list(urls)[:ARTICLE_URLS], "objective": objective})
 
     def call(self,name,arguments):
         if self.index == 0:
@@ -99,16 +115,73 @@ class Search:
                     break
         return payload or result
 
-def source_rows(result):
+def article_key(value):
+    """Accept public HTTPS locations only and match exact URL paths, not a domain alone."""
+    try:
+        u = urlsplit(value)
+        host = (u.hostname or "").casefold().rstrip(".")
+        if u.scheme != "https" or not host or "." not in host or u.username or u.password or u.port not in (None, 443):
+            return None
+        if host.endswith((".local", ".localhost", ".internal", ".test", ".example", ".invalid")):
+            # Reserved test hosts are never eligible for a live article fetch.
+            return None
+        try:
+            ip_address(host)
+        except ValueError:
+            pass
+        else:
+            return None
+        if re.search(r"[\s\\]", value) or len(value) > 600:
+            return None
+        host = host.removeprefix("www.")
+        if host in {"linkedin.com","facebook.com","instagram.com","x.com","twitter.com","tiktok.com",
+                    "play.google.com","apps.apple.com","youtube.com","youtu.be"}:
+            return None
+        return urlunsplit(("https", host, u.path.rstrip("/") or "/", u.query, ""))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+def select_article_urls(evidence, catalog):
+    """Read at most one reviewed bookmark and then the strongest independent search leads."""
+    ordered = sorted(evidence, key=lambda row: (not row.get("context_only"),
+                     row.get("exact_app", False), row.get("monetization", False), bool(row.get("date"))), reverse=True)
+    all_urls = list(catalog[:1]) + [r["source"] for r in ordered] + list(catalog[1:])
+    selected, seen = [], set()
+    for url in all_urls:
+        key = article_key(url)
+        if key and key not in seen and not u_is_index(url):
+            selected.append(url)
+            seen.add(key)
+        if len(selected) >= ARTICLE_URLS:
+            break
+    return selected
+
+def source_rows(result, article=False):
     output = []
-    for row in result.get("results", []):
-        url = row.get("url","")
-        parsed = urlsplit(url)
+    for row in (result.get("results") or [])[:40]:
+        if not isinstance(row, dict):
+            continue
+        url = row.get("url") or ""
+        if not isinstance(url,str):
+            continue
+        try:
+            parsed = urlsplit(url)
+        except ValueError:
+            continue
         if parsed.scheme != "https" or not parsed.hostname or parsed.username:
             continue
-        excerpts = row.get("excerpts") or ([row["full_content"]] if row.get("full_content") else [])
-        output.append({"url":url, "title":row.get("title") or parsed.hostname,
-                       "date":row.get("publish_date"), "_text":"\n".join(excerpts)[:8500]})
+        full = row.get("full_content")
+        excerpts = row.get("excerpts") or []
+        if not isinstance(excerpts,list):
+            excerpts = [excerpts]
+        body = "\n".join(x for x in excerpts if isinstance(x,str))[:14000]
+        if isinstance(full,str) and (article or not body):
+            body = full[:26000]
+        title=row.get("title") or parsed.hostname
+        output.append({"url":url, "title":str(title)[:200],
+                       "date":row.get("publish_date"), "_text":body,
+                       "read_mode":"page text" if article and isinstance(full,str) and full.strip() else
+                                   "article extract" if article else "search preview"})
     return output
 
 def store_signals(text):
@@ -171,7 +244,8 @@ class Desk:
     def research(self, value, recipient_focus=None):
         ident=normalize(value)
         started=time.monotonic()
-        out={"input":ident,"identity":None,"evidence":[],"appgoblin":None,"status":"identity_unverified","errors":[],"searches":0}
+        out={"input":ident,"identity":None,"evidence":[],"appgoblin":None,"status":"identity_unverified","errors":[],"searches":0,
+             "article_check":{"attempted":0,"read":0,"matched":0},"article_results":[]}
         client=self.client_factory()
         try:
             out["searches"]+=1
@@ -193,22 +267,38 @@ class Desk:
                 lookup_name=brand
             else:
                 lookup_name=name
-            out["searches"]+=1
-            hits=source_rows(client.search("Find public ad-tech partner case studies about this exact publisher or app. Prefer monetization experiments and disclosed formats; clearly separate acquisition studies. Company and product evidence only, not individuals.",[f"{lookup_name} ad monetization case study",f"{lookup_name} user acquisition case study",f"{brand} ad revenue case study",f"{lookup_name} app studio funding announcement publisher newsroom"]))
+            def discover(objective, queries):
+                try:
+                    out["searches"]+=1
+                    return source_rows(client.search(objective, list(dict.fromkeys(queries))))
+                except RuntimeError as err:
+                    out["errors"].append(str(err))
+                    return []
+            hits=discover("Find individual public articles for this exact app or publisher from a publisher, ad-tech partner, or measurement company. Prefer monetization case studies about ad demand, ad revenue, yield, rewarded ads or documented formats. Separate acquisition and payback studies.",
+                 [f'"{brand}" in app ad monetization',f'"{lookup_name}" ad revenue case study',f'"{brand}" acquisition payback case study'])
             if not hits and out["identity"]:
                 out["errors"].append("No case-study search results returned.")
-            def collect(rows):
+            def collect(rows, verified=False):
                 full_name=name.lower()
                 known={x["source"] for x in out["evidence"]}
                 for row in rows:
                     if row["url"] in known:
                         continue
+                    if verified and len(row["_text"].strip()) < 100:
+                        continue
+                    # On a successful read, match against article text as well as the heading.
                     hay=(row["title"]+" "+row["_text"]).lower()
                     norm=lambda s:" ".join(re.findall(r"\w+",s.lower()))
                     alias=norm((out["identity"] or {}).get("app","").split(":")[0])
                     exact_name=f" {norm(full_name)} " in f" {norm(hay)} "
                     exact_app=len(alias)>8 and f" {alias} " in f" {norm(hay)} "
                     exact_brand=long_listing_label and lookup_name!=name and f" {clean(lookup_name)} " in f" {clean(row['title'])} "
+                    if verified:
+                        body_words=norm(row["_text"])
+                        exact_label=any(len(label)>=4 and f" {label} " in f" {body_words} "
+                                        for label in {norm(full_name), alias, norm(lookup_name)} if label)
+                        if not exact_label:
+                            continue
                     if not (exact_name or exact_app or exact_brand):
                         continue
                     case=bool(re.search(r"case stud(?:y|ies)|success stor(?:y|ies)|\/case[-_]?stud|\/case/",row["title"]+" "+row["url"],re.I))
@@ -230,31 +320,57 @@ class Desk:
                     short_app=app.split(":")[0].strip().rstrip("®™").strip()
                     in_title=len(clean(short_app))>=8 and f" {clean(short_app)} " in f" {clean(row['title'])} "
                     scope=short_app if app_exact or (in_title and acquisition and not yield_signal) else lookup_name
+                    if verified:
+                        kind=kind.replace("Potential monetization case","Historical monetization case").replace("Mixed: acquisition and monetization signals","Historical case: acquisition and monetization")
                     out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],"kind":kind,
-                        "scope":scope,"exact_app":app_exact,"monetization":yield_signal,"acquisition":acquisition,"_text":row["_text"]})
+                        "scope":scope,"exact_app":app_exact,"monetization":yield_signal,"acquisition":acquisition,
+                        "read_mode":row.get("read_mode","search preview"),"_text":row["_text"]})
                     if len(out["evidence"])>=8:
                         break
             collect(hits)
-            if out["identity"] and not any(r["monetization"] for r in out["evidence"]):
-                # At most one verified, target-matched case bookmark is tried, within the existing budget.
-                known={r["source"].rstrip("/") for r in out["evidence"]}
-                matches=catalog_matches(out["identity"]["app"],out["identity"]["publisher"])
-                first=next((url for category,_,url,_,_ in matches if category=="Publisher case studies"
-                            and url.rstrip("/") not in known),None)
-                if first and hasattr(client,"fetch") and out["searches"]<4:
+            if out["identity"] and out["searches"] < RESEARCH_CALLS-1 and not any(r["monetization"] for r in out["evidence"]):
+                collect(discover("Find publisher-side articles reporting historical ad fill, revenue or auction yield for this publisher. Prefer the original publisher or named ad-tech partner; omit unrelated portfolio titles.",
+                    [f'"{brand}" fill rate bidding case study',f'"{lookup_name}" ads publisher success story',f'"{brand}" ad monetization partner']))
+            if hasattr(client,"fetch_articles") and out["searches"] < RESEARCH_CALLS:
+                preview=out["evidence"][:]
+                out["evidence"]=[]
+                from_catalog=[url for category,_,url,_,_ in catalog_matches(app,name)
+                              if category=="Publisher case studies"] if out["identity"] else []
+                article_urls=select_article_urls(preview,from_catalog)
+                article_stats=out["article_check"]
+                article_stats["attempted"]=len(article_urls)
+                if article_urls:
+                    read=[]
                     try:
                         out["searches"]+=1
-                        collected=client.fetch(first,"Only the publisher, title, date, documented ad formats and distinction between acquisition or monetization.")
-                        collect(source_rows(collected))
-                    except RuntimeError as err:
-                        out["errors"].append(str(err))
-            if out["identity"] and out["searches"]<4 and not any(r["monetization"] for r in out["evidence"]):
-                try:
-                    out["searches"]+=1
-                    alternate=client.search("Find publisher-side monetization case studies reporting ad revenue, CPM or fill for this app. Prefer the supply partner’s own article. Exclude acquisition campaigns and individual profiles.",[f"{lookup_name} ad fill case study",f"{brand} bidding monetization",f"{lookup_name} publisher ad CPM"])
-                    collect(source_rows(alternate))
-                except RuntimeError as err:
-                    out["errors"].append(str(err))
+                        response=client.fetch_articles(article_urls,
+                          "Read the source article. Extract its title and publication date, publisher and app names, the reported outcome, the ad format or territory if explicitly tied to it, and whether it measures in-app monetization or acquisition/payback. Read the main article, not related posts, and do not infer current performance.")
+                        allowed={article_key(url) for url in article_urls}
+                        seen=set()
+                        for row in source_rows(response,article=True):
+                            key=article_key(row["url"])
+                            if key in allowed and key not in seen and len(row["_text"].strip())>=100:
+                                read.append(row)
+                                seen.add(key)
+                        article_stats["read"]=len(read)
+                        collect(read,verified=True)
+                    except (RuntimeError,ValueError,TypeError) as err:
+                        out["errors"].append("Article reading unavailable. Draft uses other evidence only.")
+                    accepted={article_key(x["source"]) for x in out["evidence"] if not x.get("context_only")}
+                    fetched={article_key(r["url"]) for r in read}
+                    article_stats["matched"]=len(accepted)
+                    out["article_results"]=[{"url":url,"status":
+                        "Used as article evidence" if article_key(url) in accepted else
+                        "Read; no supported claim for this app or publisher" if article_key(url) in fetched else
+                        "Article text unavailable"} for url in article_urls]
+                collected={article_key(x["source"]) for x in out["evidence"]}
+                for row in preview:
+                    key=article_key(row["source"])
+                    if key not in collected and len(out["evidence"])<8:
+                        row.update(context_only=True,read_mode="search preview only")
+                        row["kind"]="Unverified lead: not used in the opener"
+                        out["evidence"].append(row)
+                        collected.add(key)
             out["status"]="company_evidence" if out["identity"] else "company_name_not_verified"
             if out["identity"] and is_id:
                 out["appgoblin"]=signals(ident)
@@ -274,3 +390,4 @@ class Desk:
 if __name__ == "__main__":
     import sys
     print(json.dumps(Desk().research(sys.argv[1]),ensure_ascii=False,indent=2))
+

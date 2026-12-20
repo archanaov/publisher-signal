@@ -27,7 +27,7 @@ with analysis_tab:
     if submit:
         st.session_state.pop("brief",None)
         try:
-            with st.spinner("Checking the store and partner case studies…"):
+            with st.spinner("Finding and reading matching public articles…"):
                 st.session_state.brief=Desk().research(target,recipient_focus=focus)
                 brief=st.session_state.brief
                 if context.strip() and brief.get("pitch"):
@@ -96,9 +96,17 @@ with analysis_tab:
                     st.write("Review performance complaints: not verified in the retrieved listing text")
                 st.caption("Active SDK usage, current mediation, ad load and placement-level eCPM require publisher confirmation.")
         st.subheader("Public evidence")
+        stats=r.get("article_check",{})
+        if stats.get("attempted"):
+            st.caption(f"{stats['read']} of {stats['attempted']} selected articles read · {stats['matched']} matched with usable evidence. Search previews do not support claims.")
+            with st.expander("Article checks"):
+                for result in r.get("article_results",[]):
+                    st.link_button(result["status"],result["url"])
+        else:
+            st.caption("No relevant article was selected to read. The draft may use other labeled evidence.")
         for item in r["evidence"]:
             st.link_button(item["title"], item["source"])
-            st.caption(f"{item['kind']} · {item['scope']} · published {item['date'] or 'date not confirmed'}")
+            st.caption(f"{item['kind']} · {item['scope']} · {item.get('read_mode','search preview')} · published {item['date'] or 'date not confirmed'}")
         if not r["evidence"]:
             st.caption("No matching partner case study surfaced in this search.")
         if r.get("pitch"):
@@ -118,7 +126,7 @@ with analysis_tab:
             if r.get("contact_context_missing_source"):
                 st.caption("The contact sentence was left out because its public source link was missing.")
             st.text_area("Draft only", r["pitch"],height=180)
-        st.caption(f"{r['searches']} search calls · {r['elapsed_sec']} s")
+        st.caption(f"{r['searches']} research calls · {r['elapsed_sec']} s")
         if r["identity"]:
             cat=catalog_matches(r["identity"]["app"],r["identity"]["publisher"])
             if cat:
@@ -213,4 +221,5 @@ with library_tab:
                 st.success(f"Restored {book.restore(upload.getvalue())} new links. Existing links were kept.")
             except ValueError as error:
                 st.error(str(error))
+
 
