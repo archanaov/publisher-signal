@@ -60,6 +60,16 @@ class ArticleTests(unittest.TestCase):
         self.assertEqual(out["article_check"]["matched"],0)
         self.assertEqual(out["recommendation"]["level"],"qualification")
 
+    @patch("signal_engine.signals",return_value=None)
+    def test_general_marketing_story_not_mistaken_for_acquisition_experiment(self,_):
+        general=row(URL,"Wordtrail success story",
+                    "Wordtrail is a game from Studio Trail. Visitors can see the app installs total. "
+                    "This article describes store screenshots, social presence and game design. ")
+        out=Desk(lambda:Client([general])).research("studio.wordtrail")
+        self.assertEqual(out["article_check"]["read"],1)
+        self.assertEqual(out["article_check"]["matched"],0)
+        self.assertEqual(out["recommendation"]["level"],"qualification")
+
     def test_public_article_guards(self):
         for url in ("https://127.0.0.1/a","https://service.internal/post",
                     "https://linkedin.com/posts/author","https://user@partner.org/story",

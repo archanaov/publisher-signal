@@ -313,6 +313,21 @@ class Desk:
                         continue
                     acquisition=bool(re.search(r"user acquisition|\bROAS\b|cost[ -]per[ -]install|on.device installs|app installs|retargeting|install volume|user growth",row["title"]+" "+row["_text"],re.I))
                     yield_signal=bool(re.search(r"ad revenue|\barpdau\b|ad fill|\becpm\b|in.app ad monetization|\bCPMs?\b|fill rates?",row["title"]+" "+row["_text"],re.I))
+                    if verified:
+                        # Generic "success story" or marketing copy doesn't document an intervention.
+                        # Only promote retrieved outcomes that describe actual ad yield or paid
+                        # acquisition mechanics/results, rather than navigation labels or installs alone.
+                        article_body=re.sub(r"(?m)^\s*(?:[-*]\s*)?\[[^\n\]]+\]\([^\n)]+\)\s*$","",row["_text"])
+                        acquisition=bool(acquisition and re.search(
+                            r"\broas\b|\bpayback\b|paid acquisition|cost[ -]per[ -]install|"
+                            r"acquisition campaigns?|retargeting campaigns?|re.engagement campaigns?|"
+                            r"profitably scale|\bad spend\b|acquisition costs?",article_body,re.I))
+                        yield_signal=bool(yield_signal and re.search(
+                            r"\b(?:ad (?:revenue|fill)|eCPM|ad ARPDAU|CPMs?|fill rates?)\b",article_body,re.I)
+                            and re.search(r"\b(?:grew|increas\w+|improv\w+|higher|lift\w*|boost\w*|"
+                                          r"reported|earn\w*|test\w*|generat\w+)\b",article_body,re.I)
+                            and re.search(r"\b(?:bidding|mediat\w+|auction\w*|rewarded|interstitials?|"
+                                          r"banners?|in.app ads?|ad placements?|ad demand|fill rates?)\b",article_body,re.I))
                     kind="Mixed: acquisition and monetization signals" if acquisition and yield_signal else "Potential monetization case" if yield_signal else "Acquisition case" if acquisition else "Case study: scope unverified"
                     app=(out["identity"] or {}).get("app", name)
                     full_app=clean(app)
@@ -324,7 +339,7 @@ class Desk:
                         kind=kind.replace("Potential monetization case","Historical monetization case").replace("Mixed: acquisition and monetization signals","Historical case: acquisition and monetization")
                     out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],"kind":kind,
                         "scope":scope,"exact_app":app_exact,"monetization":yield_signal,"acquisition":acquisition,
-                        "read_mode":row.get("read_mode","search preview"),"_text":row["_text"]})
+                        "read_mode":row.get("read_mode","search preview"),"context_only":verified and not (yield_signal or acquisition),"_text":row["_text"]})
                     if len(out["evidence"])>=8:
                         break
             collect(hits)
@@ -360,7 +375,7 @@ class Desk:
                     fetched={article_key(r["url"]) for r in read}
                     article_stats["matched"]=len(accepted)
                     out["article_results"]=[{"url":url,"status":
-                        "Used as article evidence" if article_key(url) in accepted else
+                        "Matched article evidence" if article_key(url) in accepted else
                         "Read; no supported claim for this app or publisher" if article_key(url) in fetched else
                         "Article text unavailable"} for url in article_urls]
                 collected={article_key(x["source"]) for x in out["evidence"]}
