@@ -100,6 +100,13 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
     for case in evidence:
         if case.get("context_only"):
             continue
+        if case.get("commercial_offer"):
+            offer=case["commercial_offer"]
+            options.append(_option("Brand partnerships",90,
+                f"The publisher documents {offer} for its platform. This does not establish in-app ad inventory or active mediation.",
+                f"I saw {app} offers {offer}. Would it be worth comparing which Asian brands TapMind could bring to those events without interrupting the experience? Open to a 15-minute conversation?",
+                case["source"],extra=(base,)))
+            continue
         idea=case_hook(case)
         if idea:
             score=(72 if case["monetization"] else 50)+(10 if case["exact_app"] else 0)+(3 if case["date"] else 0)
@@ -160,7 +167,14 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
         options.append(_option("Qualify first",10,"The store discloses ads, but the research did not verify a market, ad format or relevant monetization result.",
             f"Which ad format in {app} would you most like to get more revenue from without showing users more ads?",base,"qualification"))
     if not options:
-        return None
+        modeled_audience=bool(metrics.get("Estimated monthly active users") or metrics.get("Estimated weekly installs"))
+        why="The app is verified, but active ads and suitable placements are not."
+        if modeled_audience:
+            why+=" AppGoblin estimates audience size; it does not establish live ad inventory."
+        topic="the free experience while keeping paid features unchanged" if paid else "the app without interrupting users"
+        options.append(_option("Check whether brand partnerships fit",9,why,
+            f"For {app}, are brand partnerships something you’d consider for {topic}, or is that off the roadmap?",
+            base,"qualification",extra=(ag,) if modeled_audience else ()))
     ranked=sorted(options,key=lambda o:o["score"],reverse=True)
     distinct=[]
     for item in ranked:

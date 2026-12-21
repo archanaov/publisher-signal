@@ -206,6 +206,28 @@ def store_signals(text):
             "placement_evidence":found,"listing_size":size.group(1) if size else None,
             "review_keywords":keywords}
 
+def official_sites(text):
+    links=re.findall(r"\[(?:Website|Developer Website|App Support)\]\((https?://[^)\s]+)\)",text,re.I)
+    hosts=[]
+    for link in links:
+        key=article_key(re.sub(r"^http:", "https:", link))
+        if key:
+            hosts.append(urlsplit(key).hostname)
+    return tuple(dict.fromkeys(hosts))
+
+def sponsorship_offer(body):
+    formats=(
+        (r"sponsorship of online tournaments?|online tournament[- ]sponsorship|sponsor (?:an? |our |the )?online tournaments?", "online tournament sponsorships"),
+        (r"sponsorship of (?:live )?broadcasts?|broadcast[- ]sponsorship|sponsor (?:an? |our |the )?(?:live )?broadcasts?", "broadcast sponsorships"),
+    )
+    if re.search(r"\b(?:no longer|discontinued|closed to|do not offer|not offering)\b.{0,90}\bsponsor",body,re.I):
+        return None
+    if re.search(r"\b(?:offer\w*|opportunit\w+|packages?|partner with|contact|help brands|how brands)\b",body,re.I):
+        for pattern,label in formats:
+            if re.search(r"\b(?:"+pattern+r")\b",body,re.I):
+                return label
+    return None
+
 def exact_listing(rows, ident):
     for row in rows:
         u = urlsplit(row["url"])
@@ -213,11 +235,11 @@ def exact_listing(rows, ident):
                 and parse_qs(u.query).get("id") == [ident]):
             match = re.search(r"\[([^\]\n]{2,100})\]\(https://play\.google\.com/store/apps/(?:dev\?id=|developer\?id=)", row["_text"])
             if match:
-                return {"app":row["title"].split(" - Apps on Google Play")[0], "publisher":match.group(1), "source":row["url"], "ads_disclosed":"contains ads" in row["_text"].lower(), **store_signals(row["_text"])}
+                return {"app":row["title"].split(" - Apps on Google Play")[0], "publisher":match.group(1), "source":row["url"], "ads_disclosed":"contains ads" in row["_text"].lower(), "official_sites":official_sites(row["_text"]), **store_signals(row["_text"])}
         if u.netloc == "apps.apple.com" and u.path.endswith("/id"+ident):
             match = re.search(r"Developer\s*\n+\s*([^\n]{2,100})",row["_text"])
             if match:
-                return {"app":row["title"].split(" - App Store")[0],"publisher":match.group(1),"source":row["url"],"ads_disclosed":False, **store_signals(row["_text"])}
+                return {"app":row["title"].split(" - App Store")[0],"publisher":match.group(1),"source":row["url"],"ads_disclosed":False, "official_sites":official_sites(row["_text"]), **store_signals(row["_text"])}
     for row in rows:
         u=urlsplit(row["url"])
         if u.netloc != "play.google.com" or u.path not in {"/store/apps/developer","/store/apps/dev"}:
@@ -262,6 +284,10 @@ class Desk:
             name=out["identity"]["publisher"] if out["identity"] else ident
             app=(out["identity"] or {}).get("app",name)
             brand=app.split(":")[0].strip()
+            sites=(out["identity"] or {}).get("official_sites",())
+            bookmarks=catalog_matches(app,name) if out["identity"] else []
+            commercial_urls=[url for category,_,url,_,_ in bookmarks if category=="Publisher commercial pages"]
+            reviewed_commercial={article_key(url) for url in commercial_urls}
             long_listing_label=len(name.split())>5
             if long_listing_label and len(brand)>=6 and clean(name).startswith(clean(brand)+" "):
                 lookup_name=brand
@@ -298,6 +324,23 @@ class Desk:
                         exact_label=any(len(label)>=4 and f" {label} " in f" {body_words} "
                                         for label in {norm(full_name), alias, norm(lookup_name)} if label)
                         if not exact_label:
+                            continue
+                    key=article_key(row["url"])
+                    host=urlsplit(key).hostname if key else ""
+                    first_party=(key in reviewed_commercial and bool(key)
+                                 or any(host==site or host.endswith("."+site) for site in sites))
+                    if (first_party and not out["identity"]["ads_disclosed"]
+                            and re.search(r"sponsor|advertising|for.business|brand.partners",
+                                          row["title"]+" "+urlsplit(key).path,re.I)):
+                        offer=sponsorship_offer(row["_text"]) if verified else None
+                        if offer or not verified:
+                            out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],
+                                "kind":"Publisher-documented sponsorship" if offer else "Sponsorship lead",
+                                "scope":brand,"exact_app":False,"monetization":False,"acquisition":False,
+                                "commercial_offer":offer,"read_mode":row.get("read_mode"),
+                                "context_only":not verified,"_text":row["_text"]})
+                            if len(out["evidence"])>=8:
+                                break
                             continue
                     if not (exact_name or exact_app or exact_brand):
                         continue
@@ -344,13 +387,19 @@ class Desk:
                         break
             collect(hits)
             if out["identity"] and out["searches"] < RESEARCH_CALLS-1 and not any(r["monetization"] for r in out["evidence"]):
-                collect(discover("Find publisher-side articles reporting historical ad fill, revenue or auction yield for this publisher. Prefer the original publisher or named ad-tech partner; omit unrelated portfolio titles.",
-                    [f'"{brand}" fill rate bidding case study',f'"{lookup_name}" ads publisher success story',f'"{brand}" ad monetization partner']))
+                if not out["identity"]["ads_disclosed"] and sites:
+                    collect(discover("Find the publisher's own sponsorship, advertising or commercial help pages. Prefer pages listing concrete formats such as online tournament sponsorship.",
+                        [f'site:{site} "{brand}" sponsorship advertising brand partnerships' for site in sites[:2]]))
+                else:
+                    collect(discover("Find publisher-side articles reporting historical ad fill, revenue or auction yield for this publisher. Prefer the original publisher or named ad-tech partner; omit unrelated portfolio titles.",
+                        [f'"{brand}" fill rate bidding case study',f'"{lookup_name}" ads publisher success story',f'"{brand}" ad monetization partner']))
             if hasattr(client,"fetch_articles") and out["searches"] < RESEARCH_CALLS:
                 preview=out["evidence"][:]
                 out["evidence"]=[]
                 from_catalog=[url for category,_,url,_,_ in catalog_matches(app,name)
                               if category=="Publisher case studies"] if out["identity"] else []
+                if out["identity"] and not out["identity"]["ads_disclosed"]:
+                    from_catalog=commercial_urls+from_catalog
                 article_urls=select_article_urls(preview,from_catalog)
                 article_stats=out["article_check"]
                 article_stats["attempted"]=len(article_urls)
@@ -359,7 +408,7 @@ class Desk:
                     try:
                         out["searches"]+=1
                         response=client.fetch_articles(article_urls,
-                          "Read the source article. Extract its title and publication date, publisher and app names, the reported outcome, the ad format or territory if explicitly tied to it, and whether it measures in-app monetization or acquisition/payback. Read the main article, not related posts, and do not infer current performance.")
+                          "Read the source article. Extract its title and date, named publisher or app, documented outcome and exact ad format if stated. For official sponsorship pages, retain the specific commercial offers described in the main text. Do not infer current ad performance.")
                         allowed={article_key(url) for url in article_urls}
                         seen=set()
                         for row in source_rows(response,article=True):

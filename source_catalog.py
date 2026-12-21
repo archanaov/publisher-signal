@@ -1,6 +1,7 @@
 """Reviewed public links only. No article bodies, personal details or search provider output."""
 # category, title, direct publisher URL, coverage, matching target (optional)
 CATALOG = (
+ ("Publisher commercial pages","World Chess sponsorship and advertising","https://support.worldchess.com/en/articles/6899519-sponsorship-and-advertising-with-world-chess","Online tournament sponsorship, not proof of in-app ads","World Chess Events Limited"),
  ("App monetization hubs","BidMachine case studies","https://www.bidmachine.com/blog-categories/case-study","Publisher fill, CPM, bidding and demand",""),
  ("App monetization hubs","Google AdMob resources","https://admob.google.com/home/resources/","Mobile ad formats, yield and retention",""),
  ("App monetization hubs","Unity resources","https://unity.com/resources","Game monetization, user acquisition and LiveOps",""),

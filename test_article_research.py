@@ -32,6 +32,33 @@ class Client:
 
 class ArticleTests(unittest.TestCase):
     @patch("signal_engine.signals",return_value=None)
+    def test_verified_sponsorship_drafts_without_store_ad_disclosure(self,_):
+        url="https://support.studiotrail.org/articles/sponsorship"
+        offer=("Studio Trail helps brands partner with its Wordtrail platform. "
+               "Digital advertising opportunities include sponsorship of online tournaments. "
+               "Contact our team to discuss a package.")
+        class Sponsored(Client):
+            def search(self, objective, queries):
+                self.calls+=1
+                if self.calls==1:
+                    return {"results":[row(STORE,"Wordtrail - Apps on Google Play",
+                        SELLER+"\nIn-app purchases\n[Website](https://studiotrail.org)")]}
+                if any("site:studiotrail.org" in query for query in queries):
+                    return {"results":[row(url,"Sponsorship and advertising",offer)]}
+                return {"results":[]}
+        client=Sponsored([row(url,"Sponsorship and advertising",offer)])
+        out=Desk(lambda:client).research("studio.wordtrail")
+        self.assertEqual(out["recommendation"]["source"],url)
+        self.assertIn("online tournament sponsorships",out["pitch"])
+        self.assertFalse(out["identity"]["ads_disclosed"])
+        self.assertEqual(out["article_check"]["matched"],1)
+        other=Sponsored([row(url,"Sponsorship and advertising",
+                    "Studio Trail no longer offers sponsorship of online tournaments. "+offer)])
+        out=Desk(lambda:other).research("studio.wordtrail")
+        self.assertEqual(out["recommendation"]["level"],"qualification")
+        self.assertEqual(out["article_check"]["matched"],0)
+
+    @patch("signal_engine.signals",return_value=None)
     def test_retrieved_content_used_other_url_rejected_and_text_discarded(self,_):
         redirected=row("https://partner-a.org/case-studies/other","Wordtrail fake",BODY)
         right=row(URL,"Wordtrail monetization case study",BODY)
