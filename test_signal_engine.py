@@ -1,5 +1,6 @@
 import unittest
 from signal_engine import normalize, exact_listing, Desk
+from unittest.mock import patch
 
 class FakeSearch:
     def __init__(self, responses):
@@ -24,6 +25,16 @@ class TestSignal(unittest.TestCase):
     def test_refuse_mismatched_listing(self):
         fake=FakeSearch([{"results":[choice("https://play.google.com/store/apps/details?id=foo.bar2","Unrelated",[])]}])
         self.assertEqual(Desk(lambda:fake).research("foo.bar")["status"],"identity_unverified")
+    @patch("signal_engine.signals")
+    def test_search_failure_leaves_appgoblin_lane_available(self,signals):
+        signals.return_value={"source":"https://appgoblin.info/apps/foo.bar","summaries":{
+          "summary":{"app_name":"Example App","metrics":{"Estimated monthly ad revenue (USD)":500}}}}
+        fake=FakeSearch([RuntimeError("HTTP 429")])
+        out=Desk(lambda:fake).research("foo.bar")
+        self.assertTrue(out["appgoblin_only"])
+        self.assertIsNone(out["identity"])
+        self.assertIn("may already earn from ads",out["pitch"])
+        signals.assert_called_once_with("foo.bar")
     def test_provider_failure(self):
         fake=FakeSearch([RuntimeError("HTTP 429")])
         out=Desk(lambda:fake).research("foo.bar")

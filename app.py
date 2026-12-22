@@ -54,6 +54,8 @@ with analysis_tab:
                 st.caption("Store listing discloses ads. Active mediation, traffic, and placements are unverified.")
         else:
             st.warning("Could not verify the publisher from an exact store listing.")
+            if r.get("appgoblin_only"):
+                st.caption("AppGoblin matched the exact app ID; the publisher and store ad disclosure remain unverified. The draft is conditional.")
         for err in r["errors"]:
             st.error(err)
         report=r.get("appgoblin")

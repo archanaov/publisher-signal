@@ -32,7 +32,7 @@ class Client:
 
 class ArticleTests(unittest.TestCase):
     @patch("signal_engine.signals",return_value=None)
-    def test_verified_sponsorship_drafts_without_store_ad_disclosure(self,_):
+    def test_sponsorship_never_drives_ad_monetization_opener(self,_):
         url="https://support.studiotrail.org/articles/sponsorship"
         offer=("Studio Trail helps brands partner with its Wordtrail platform. "
                "Digital advertising opportunities include sponsorship of online tournaments. "
@@ -48,10 +48,10 @@ class ArticleTests(unittest.TestCase):
                 return {"results":[]}
         client=Sponsored([row(url,"Sponsorship and advertising",offer)])
         out=Desk(lambda:client).research("studio.wordtrail")
-        self.assertEqual(out["recommendation"]["source"],url)
-        self.assertIn("online tournament sponsorships",out["pitch"])
+        self.assertEqual(out["recommendation"]["level"],"qualification")
+        self.assertIn("ad monetization",out["pitch"])
+        self.assertNotIn("sponsorship",out["pitch"])
         self.assertFalse(out["identity"]["ads_disclosed"])
-        self.assertEqual(out["article_check"]["matched"],1)
         other=Sponsored([row(url,"Sponsorship and advertising",
                     "Studio Trail no longer offers sponsorship of online tournaments. "+offer)])
         out=Desk(lambda:other).research("studio.wordtrail")

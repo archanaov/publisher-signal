@@ -202,7 +202,15 @@ def store_signals(text):
         for term,pattern in (("crashes",r"\bcrash(?:es|ed|ing)?\b"),("lag",r"\blag(?:s|ging|gy)?\b"),("ANRs",r"\b(?:anrs?|app not responding)\b")):
             if re.search(pattern,body,re.I):
                 keywords.append(term)
+    # Product attributes from listing material, not unrelated user reviews.
+    main=review_part[0]
+    features={
+        "daily_games":bool(re.search(r"\bdaily\b.{0,50}\b(?:games?|puzzles?|crosswords?)\b|\b(?:games?|puzzles?|crosswords?)\b.{0,50}\bdaily\b",main,re.I)),
+        "membership":bool(re.search(r"\b(?:membership|members.only|VIP members|subscription|paid members)\b",main,re.I)),
+        "editorial_video":bool(re.search(r"\b(?:news|journalism|editorial|articles?|newsroom)\b",main,re.I) and re.search(r"\b(?:videos?|video content)\b",main,re.I)),
+    }
     return {"iap_disclosed":bool(re.search(r"in[- ]app purchases",text,re.I)),
+            "product_features":features,
             "placement_evidence":found,"listing_size":size.group(1) if size else None,
             "review_keywords":keywords}
 
@@ -235,7 +243,7 @@ def exact_listing(rows, ident):
                 and parse_qs(u.query).get("id") == [ident]):
             match = re.search(r"\[([^\]\n]{2,100})\]\(https://play\.google\.com/store/apps/(?:dev\?id=|developer\?id=)", row["_text"])
             if match:
-                return {"app":row["title"].split(" - Apps on Google Play")[0], "publisher":match.group(1), "source":row["url"], "ads_disclosed":"contains ads" in row["_text"].lower(), "official_sites":official_sites(row["_text"]), **store_signals(row["_text"])}
+                return {"app":row["title"].split(" - Apps on Google Play")[0], "publisher":match.group(1), "source":row["url"], "ads_disclosed":bool(re.search(r"contains[\s*_\-]+ads",row["_text"],re.I)), "official_sites":official_sites(row["_text"]), **store_signals(row["_text"])}
         if u.netloc == "apps.apple.com" and u.path.endswith("/id"+ident):
             match = re.search(r"Developer\s*\n+\s*([^\n]{2,100})",row["_text"])
             if match:
@@ -269,16 +277,28 @@ class Desk:
         out={"input":ident,"identity":None,"evidence":[],"appgoblin":None,"status":"identity_unverified","errors":[],"searches":0,
              "article_check":{"attempted":0,"read":0,"matched":0},"article_results":[]}
         client=self.client_factory()
+        is_id=bool(PACKAGE.fullmatch(ident) or APP_ID.fullmatch(ident))
+        # Independent provider lane: don't lose app-level evidence when the store/search fails.
+        if is_id:
+            out["appgoblin"]=signals(ident)
         try:
             out["searches"]+=1
-            identity=source_rows(client.search("Find the exact official Google Play or Apple App Store publisher listing. Use only public product and company evidence, not individuals.",[f"{ident} app official store",f"site:play.google.com {ident} official listing"]))
+            identity=source_rows(client.search("Find the exact official Google Play or Apple App Store publisher listing. Include the exact app listing's ad disclosure, app name, developer, description, daily games/content, membership or subscription, video and existing ad placements if explicitly documented. Use only public product and company evidence, not individuals.",[f"{ident} app official store",f"site:play.google.com {ident} official listing"]))
             out["identity"]=exact_listing(identity,ident)
-            is_id=bool(PACKAGE.fullmatch(ident) or APP_ID.fullmatch(ident))
-            if not out["identity"] and PACKAGE.fullmatch(ident) and hasattr(client,"fetch"):
+            if (not out["identity"] or not out["identity"]["ads_disclosed"] or not any(out["identity"].get("product_features",{}).values())) and PACKAGE.fullmatch(ident) and hasattr(client,"fetch"):
                 out["searches"]+=1
                 exact=f"https://play.google.com/store/apps/details?id={ident}"
-                fetched=client.fetch(exact,"Official product name, developer account link and ads disclosure only.")
-                out["identity"]=exact_listing(source_rows(fetched),ident)
+                try:
+                    fetched=client.fetch(exact,"Official product name, developer account link, exact Contains ads and In-app purchases disclosures, and main product features (subscriptions, membership, free daily content, games, video, ad placement descriptions) from the listing.")
+                    verified=exact_listing(source_rows(fetched),ident)
+                    if verified:
+                        previous=out["identity"] or {}
+                        out["identity"]={**previous,**verified,
+                            "product_features":{k:bool(previous.get("product_features",{}).get(k) or v) for k,v in verified.get("product_features",{}).items()},
+                            "ads_disclosed":bool(previous.get("ads_disclosed") or verified.get("ads_disclosed")),
+                            "iap_disclosed":bool(previous.get("iap_disclosed") or verified.get("iap_disclosed"))}
+                except (RuntimeError,ValueError) as err:
+                    out["errors"].append(str(err))
             if not out["identity"] and is_id:
                 return out
             name=out["identity"]["publisher"] if out["identity"] else ident
@@ -300,7 +320,7 @@ class Desk:
                 except RuntimeError as err:
                     out["errors"].append(str(err))
                     return []
-            hits=discover("Find individual public articles for this exact app or publisher from a publisher, ad-tech partner, or measurement company. Prefer monetization case studies about ad demand, ad revenue, yield, rewarded ads or documented formats. Separate acquisition and payback studies.",
+            hits=discover("Find individual public articles for this exact app or publisher from a publisher, ad-tech partner, or measurement company. Prefer monetization case studies about ad demand, ad revenue, yield, rewarded ads or documented formats. Separate acquisition and payback studies; also look for the publisher’s recent product launches or membership changes involving the exact app.",
                  [f'"{brand}" in app ad monetization',f'"{lookup_name}" ad revenue case study',f'"{brand}" acquisition payback case study'])
             if not hits and out["identity"]:
                 out["errors"].append("No case-study search results returned.")
@@ -387,19 +407,13 @@ class Desk:
                         break
             collect(hits)
             if out["identity"] and out["searches"] < RESEARCH_CALLS-1 and not any(r["monetization"] for r in out["evidence"]):
-                if not out["identity"]["ads_disclosed"] and sites:
-                    collect(discover("Find the publisher's own sponsorship, advertising or commercial help pages. Prefer pages listing concrete formats such as online tournament sponsorship.",
-                        [f'site:{site} "{brand}" sponsorship advertising brand partnerships' for site in sites[:2]]))
-                else:
-                    collect(discover("Find publisher-side articles reporting historical ad fill, revenue or auction yield for this publisher. Prefer the original publisher or named ad-tech partner; omit unrelated portfolio titles.",
-                        [f'"{brand}" fill rate bidding case study',f'"{lookup_name}" ads publisher success story',f'"{brand}" ad monetization partner']))
+                collect(discover("Find publisher-side articles reporting historical ad fill, revenue or auction yield for this publisher. Prefer the original publisher or named ad-tech partner; omit unrelated portfolio titles.",
+                    [f'"{brand}" fill rate bidding case study',f'"{lookup_name}" ads publisher success story',f'"{brand}" ad monetization partner']))
             if hasattr(client,"fetch_articles") and out["searches"] < RESEARCH_CALLS:
                 preview=out["evidence"][:]
                 out["evidence"]=[]
                 from_catalog=[url for category,_,url,_,_ in catalog_matches(app,name)
                               if category=="Publisher case studies"] if out["identity"] else []
-                if out["identity"] and not out["identity"]["ads_disclosed"]:
-                    from_catalog=commercial_urls+from_catalog
                 article_urls=select_article_urls(preview,from_catalog)
                 article_stats=out["article_check"]
                 article_stats["attempted"]=len(article_urls)
@@ -436,8 +450,6 @@ class Desk:
                         out["evidence"].append(row)
                         collected.add(key)
             out["status"]="company_evidence" if out["identity"] else "company_name_not_verified"
-            if out["identity"] and is_id:
-                out["appgoblin"]=signals(ident)
             out["recommendation"]=ranked_suggest(out["identity"],out["evidence"],out["appgoblin"],recipient_focus)
             out["pitch"]=(out["recommendation"] or {}).get("opener")
             for item in out["evidence"]:
@@ -446,6 +458,18 @@ class Desk:
             out["errors"].append(str(e))
             out["status"]="partial_search_failure" if out["identity"] else "search_failure"
         finally:
+            if not out.get("pitch"):
+                identity=out.get("identity")
+                report=out.get("appgoblin") or {}
+                summary=report.get("summaries",{}).get("summary",{})
+                if not identity and is_id and summary:
+                    name=summary.get("app_name") or "this app"
+                    identity={"app":name,"publisher":"Unverified","source":report.get("source"),
+                              "category":summary.get("category"),"ads_disclosed":False,"iap_disclosed":False}
+                    out["appgoblin_only"]=True
+                if identity:
+                    out["recommendation"]=ranked_suggest(identity,[],report,recipient_focus)
+                    out["pitch"]=(out["recommendation"] or {}).get("opener")
             for item in out["evidence"]:
                 item.pop("_text",None)
             out["elapsed_sec"]=round(time.monotonic()-started,2)

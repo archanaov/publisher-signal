@@ -51,6 +51,39 @@ class Selection(unittest.TestCase):
         self.assertEqual(got["angle"],"Improve acquisition payback without more ads")
         self.assertIn("If AdMob is still",got["opener"])
         self.assertEqual(len(got["sources"]),3)
+    def test_positive_model_ad_revenue_even_without_ad_disclosure(self):
+        self.app["ads_disclosed"]=False
+        self.ag["summaries"]["summary"]={"metrics":{"Estimated monthly ad revenue (USD)":200}}
+        got=ranked_suggest(self.app,[],self.ag)
+        self.assertEqual(got["angle"],"Earn more from growing usage")
+        self.assertIn("ad revenue",got["opener"])
+    def test_sdk_only_does_not_assert_active_ads(self):
+        self.app["ads_disclosed"]=False
+        self.ag["summaries"].pop("weekly_global_estimates")
+        got=ranked_suggest(self.app,[],self.ag)
+        self.assertEqual(got["level"],"qualification")
+        self.assertIn("ad monetization",got["opener"])
+        self.assertNotIn("brand partnerships",got["opener"])
+    def test_financial_app_pitches_demand_not_sponsorship(self):
+        self.app.update(app="Investment Simulator",iap_disclosed=True)
+        self.ag["summaries"].pop("weekly_global_estimates")
+        got=ranked_suggest(self.app,[],self.ag)
+        self.assertEqual(got["angle"],"Finance advertiser demand")
+        self.assertIn("brokerages",got["opener"])
+        self.assertIn("yield",got["opener"])
+    def test_daily_games_and_membership_beat_generic_sdk(self):
+        self.app.update(store_signals("Contains ads. Enjoy daily puzzles. VIP membership includes members-only games."))
+        got=ranked_suggest(self.app,[],self.ag)
+        self.assertIn("protecting membership",got["angle"])
+        self.assertIn("daily games",got["opener"])
+        self.assertNotIn("AdMob",got["opener"])
+    def test_provider_ad_supported_is_not_store_disclosure(self):
+        self.app["ads_disclosed"]=False
+        self.ag["summaries"].pop("weekly_global_estimates")
+        self.ag["summaries"]["summary"]={"ad_supported":True,"metrics":{}}
+        got=ranked_suggest(self.app,[],self.ag)
+        self.assertNotEqual(got["level"],"qualification")
+        self.assertNotIn("The store discloses ads",got["why"])
     def test_chart_is_not_traffic_share(self):
         self.ag["summaries"].pop("weekly_global_estimates")
         self.ag["summaries"]["charts"]={"markets":{"India":6,"United States":1}}

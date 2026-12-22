@@ -103,7 +103,12 @@ def extract_summary(obj,label):
                 value=item.get(key)
                 if type(value) in {int,float} and 0 <= value < 10**13:
                     gathered[desc]=value
-        return {"recognized":bool(gathered),"metrics":gathered}
+        return {"recognized":bool(gathered),"metrics":gathered,
+                "app_name":next((item[key].strip()[:150] for item in nested for key in ("app_name","name","title")
+                                 if isinstance(item.get(key),str) and item[key].strip()),None),
+                "category":next((item[key].strip()[:80] for item in nested for key in ("app_category","category")
+                                 if isinstance(item.get(key),str) and item[key].strip()),None),
+                "ad_supported":next((item["ad_supported"] for item in nested if type(item.get("ad_supported")) is bool),None)}
     if label=="sdk_scan":
         cats=obj.get("company_categories")
         detections={}
