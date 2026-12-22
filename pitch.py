@@ -121,7 +121,7 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
     modeled_ads=metrics.get("Estimated monthly ad revenue (USD)",0)>0 or any(
         isinstance(w.get("Weekly Ad Revenue"),(int,float)) and w["Weekly Ad Revenue"]>0 for w in weeks)
     provider_ads=summaries.get("summary",{}).get("ad_supported") is True
-    ad=store_ads or modeled_ads or provider_ads
+    ad=store_ads or modeled_ads or provider_ads or identity.get("website_ads_documented",False)
     sdk_names=[str(n) for names in sdk.values() for n in names]
     finance=bool(re.search(r"\b(?:investment|investing|stock market|finance|trading|stock simulator|budgeting)\b",
         identity.get("app","")+" "+(identity.get("category") or summaries.get("summary",{}).get("category") or ""),re.I))
@@ -143,24 +143,29 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
                  (" AppGoblin also models recent install growth." if growth else ""),
                  f"I read how {app} segments offers for paying and non-paying players. "+("With installs picking up, " if growth else "")+
                  "I'd love to explore ad yield from non-payers without affecting your LiveOps offers. Open to a quick call?",case["source"],extra=(ag,base)))
-        if case.get("commercial_offer") or case.get("business_report") or case.get("news_lead") or case.get("liveops_signal"):
+        if case.get("commercial_offer") or case.get("business_report") or case.get("news_lead") or case.get("liveops_signal") or case.get("product_doc"):
             continue
         idea=case_hook(case)
         if idea and (ad or case["monetization"]):
             score=(72 if case["monetization"] else 50)+(10 if case["exact_app"] else 0)+(3 if case["date"] else 0)
             options.append(_option(idea[0],score,idea[1],idea[2],case["source"]))
+    if identity.get('ad_free_premium_source'):
+        question=(f"I noticed {app} offers an ad-free premium experience. Is improving ad yield from the free tier a priority right now? " if ad else f"I noticed {app} offers an ad-free premium experience. Are you currently monetizing the free tier with ads? ")
+        options.append(_option("Free-tier yield while protecting the premium plan",89 if ad else 64,
+            "The publisher describes an ad-free premium option. This establishes the paid experience, not the active mediation or free-tier impression volume.",
+            question+"TapMind can help improve yield from eligible existing ads while preserving the premium experience. Open to a quick call?",identity['ad_free_premium_source'],"evidence_based" if ad else "qualification",extra=(base,ag if modeled_ads or provider_ads else None)))
     placements=identity.get("placement_evidence",[])
     if placements:
         placement=placements[0]
         options.append(_option(
-            "Yield on a documented placement",88 if (paid or may_hybrid) else 81,
-            f"The listing documents {placement}. " + (
+            "Yield on a documented placement",96 if identity.get("placement_source") and (paid or may_hybrid) else 90 if identity.get("placement_source") else 88 if (paid or may_hybrid) else 81,
+            f"The {'publisher website' if identity.get('placement_source') else 'listing'} documents {placement}. " + (
               "In-app purchases are also disclosed; protect purchase conversion."
               if paid else "AppGoblin models both ad and purchase revenue; the mix is not verified."
               if may_hybrid else "The rest of the ad layout and current mediation remain unverified."),
             f"I noticed {app} gives users the option to {placement}. We could bring extra demand from Asian agencies and brands, alongside programmatic bids, to make that placement earn more without asking users to watch more ads. " +
             ("I’d look at net ad revenue per request alongside purchase conversion." if (paid or may_hybrid) else "I’d look at fill and net revenue per request together.") +
-            " Worth a 15-minute conversation?",base,extra=(ag,) if may_hybrid and not paid else ()))
+            " Worth a 15-minute conversation?",identity.get("placement_source") or base,extra=(base,ag) if may_hybrid and not paid else (base,)))
     if ad and tr and tr["actives"] is not None and tr["ad_rev"] is not None:
         # Require agreeing directional signals; absolute publisher revenue is never quoted.
         act,rev=tr["actives"],tr["ad_rev"]
@@ -390,6 +395,8 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
         if item["angle"] not in {prior["angle"] for prior in distinct}:
             distinct.append(item)
     winner=distinct[0].copy()
+    if identity.get("website_ad_source") or identity.get("website_feature_source") or identity.get("ad_free_premium_source"):
+        winner["sources"]=list(dict.fromkeys(x for x in [*winner.get("sources",[]),identity.get("website_ad_source"),identity.get("website_feature_source"),identity.get("ad_free_premium_source")] if x))
     usp_options=rank_usps(identity,report,winner,recipient_focus)
     winner["selected_usp"]=usp_options[0]
     winner["usp_alternatives"]=usp_options[1:]

@@ -57,6 +57,10 @@ with analysis_tab:
                 st.write("Verified parent: "+parent["name"])
                 st.link_button("Ownership evidence",parent["source"])
             st.link_button("Official store evidence",i["source"])
+            for entry in i.get("website_links",[]):
+                st.link_button("Store-linked "+entry["role"],entry["url"])
+            if i.get("website_ads_documented"):
+                st.caption("Publisher product page explicitly describes ads; active mediation remains unverified.")
             if i["ads_disclosed"]:
                 st.caption("Store listing discloses ads. Active mediation, traffic, and placements are unverified.")
         else:
@@ -110,6 +114,10 @@ with analysis_tab:
             if r.get("research_lanes"):
                 st.caption("Searches attempted: "+", ".join(r["research_lanes"]))
             st.caption("No verified source is not proof that none exists. Results are limited to the public sources returned during this bounded run.")
+        if r.get("website_checks"):
+            with st.expander("Website navigation: pages checked",expanded=True):
+                for row in r["website_checks"]:
+                    st.link_button(row["stage"]+" · "+row["role"]+" · "+row["status"],row["url"])
         st.subheader("Public evidence")
         stats=r.get("article_check",{})
         if stats.get("attempted"):
@@ -153,7 +161,7 @@ with analysis_tab:
             st.text_area("LinkedIn opener (draft only)",short,height=120)
             with st.expander("Longer outreach draft"):
                 st.text_area("Detailed draft",r["pitch"],height=180)
-        st.caption(f"{r['searches']} research calls · {r['elapsed_sec']} s")
+        st.caption(f"{r['searches']} research calls · {r.get('store_direct_calls',0)} direct store reads · {r.get('website_calls',0)} website batches · {r['elapsed_sec']} s")
         if r["identity"]:
             cat=catalog_matches(r["identity"]["app"],r["identity"]["publisher"])
             if cat:

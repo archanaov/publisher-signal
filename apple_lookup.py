@@ -37,4 +37,5 @@ def identity(app, store_signals, article_key):
             'bundle_id':app.get('bundleId'),'category':app.get('primaryGenreName'),
             'ads_disclosed':bool(re.search(r'\b(?:contains ads|ad.supported|supported by ads|watch an ad to)\b',body,re.I)),
             'official_sites':(urlsplit(site).hostname,) if site else (),
+            'website_links':[{'url':site,'role':'website'}] if site else [],
             **rules}
