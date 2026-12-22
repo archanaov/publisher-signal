@@ -88,3 +88,8 @@ For each exact app ID, available AppGoblin metrics are assessed alongside indepe
 
 ### Match the TapMind capability separately
 The engine compares estimated active audience versus recent installs (not a retention cohort), exact product mechanics and store release notes, the revenue mix and source-specific reports. It then ranks opportunity-specific TapMind capabilities: conditional AdMob/MAX/LevelPlay integration, the lightweight AdMob adapter, regional demand, finance advertiser verticals, balanced auction demand, IAP protection and performance-focused integration. Multiple mediation detections cannot establish the active platform. The selected proposition and caveats are visible separately. Operator-supplied product claims are not guaranteed publisher outcomes.
+
+### Private batch estimated install geography
+The passphrase-gated batch tab uses the already configured, explicitly approved AppGoblin free key for the documented country-metrics-history endpoint only. Upload a one-column CSV or list; the job deduplicates requests and preserves input row order, paces requests, stops on quota/auth/network errors, and exports the top observed country by four complete weeks of estimated installs. It never labels estimates as active users or ad impressions, never treats missing data as zero, and flags ambiguous numeric IDs. Download intermediate results before a runtime restart.
+
+Current app availability is a separate safety check: an explicit REMOVED status or historical listing without current activity evidence prompts qualification rather than a monetization pitch. Exact product mechanics and read LiveOps case evidence can outrank general ad yield, without claiming IAP outcomes as advertising outcomes.

@@ -5,6 +5,7 @@ from signal_engine import Desk
 from evidence_library import Bookmarks, KINDS
 from source_catalog import CATALOG, CATEGORIES, catalog_search, catalog_matches
 from domain_library import TARGET, SOURCES, build_directory
+from geo_batch import render_geo_tab
 
 @st.cache_resource(ttl=86400, max_entries=1, show_spinner=False)
 def load_domain_directory():
@@ -13,7 +14,7 @@ def load_domain_directory():
 st.set_page_config(page_title="Publisher Signal",page_icon="📡")
 st.title("Publisher Signal")
 st.caption("Research an app or publisher using public evidence. Drafts only.")
-analysis_tab,library_tab=st.tabs(["Analyze","Evidence library"])
+analysis_tab,library_tab,geo_tab=st.tabs(["Analyze","Evidence library","Estimated install geography (batch)"])
 book=Bookmarks(os.environ.get("PUBLISHER_SIGNAL_DB", "publisher_signal.sqlite"))
 with analysis_tab:
     with st.form("research"):
@@ -59,7 +60,7 @@ with analysis_tab:
         else:
             st.warning("Could not verify the publisher from an exact store listing.")
             if r.get("appgoblin_only"):
-                st.caption("AppGoblin matched the exact app ID; the publisher and store ad disclosure remain unverified. The draft is conditional.")
+                st.caption("AppGoblin matched the exact app ID; current store availability and publisher identity remain unverified. Confirm before outreach.")
         for err in r["errors"]:
             st.error(err)
         report=r.get("appgoblin")
@@ -247,3 +248,6 @@ with library_tab:
                 st.error(str(error))
 
 
+
+with geo_tab:
+    render_geo_tab(st)

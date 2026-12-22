@@ -94,10 +94,27 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
     chunks=re.split(r"\s+[-–—|]\s+",app.strip())
     if len(chunks)>1 and re.search(r"\b(?:Google Play|App Store)\b",chunks[-1],re.I):
         app=" - ".join(chunks[:-1])
+    if "™" in app:app=app.split("™")[0].strip()
+    if "®" in app:app=app.split("®")[0].strip()
     if ":" in app and len(app.split(":",1)[0].strip())>=4:
         app=app.split(":",1)[0].strip()
     base=identity.get("source")
     ag=report.get("source")
+    market_status=summaries.get("summary",{}).get("market_status")
+    summary_present="summary" in summaries
+    known_activity=any(type(metrics.get(k)) in (int,float) and metrics[k]>0 for k in
+                       ("Estimated monthly active users","Estimated weekly installs","Estimated monthly installs"))
+    # A cached exact store result or detected code alone cannot prove a currently available app.
+    # A missing provider snapshot should not be presented as a confirmed removal.
+    if market_status=="REMOVED" or (identity.get("availability_unverified") and market_status!="PUBLISHED" and not known_activity) or (
+            summary_present and not known_activity and market_status!="PUBLISHED" and not metrics.get("Estimated monthly ad revenue (USD)")):
+        removed=market_status=="REMOVED"
+        why=("AppGoblin marks this exact listing removed. Do not pitch historical inventory." if removed else
+             "Current listing/active-user availability is not established. Historical SDK or cached listing evidence cannot establish present reach.")
+        opener=f"Is {app} currently live under this exact listing, or have you moved to another app? I’d be happy to explore ad monetization if it is active."
+        result=_option("Hold: verify current app availability",100,why,opener,ag or base,"qualification",extra=(base,))
+        result.update(linkedin_opener=opener,alternatives=[],selected_usp={"key":"qualify","score":0,"why":why,"line":""},usp_alternatives=[])
+        return result
     tr=trend_snapshot(weeks)
     paid=identity.get("iap_disclosed",False)
     store_ads=identity["ads_disclosed"]
@@ -119,7 +136,14 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
             continue
         # The user's outreach is exclusively ad monetization; sponsorship evidence
         # is background only and cannot produce a sponsorship or brand deal pitch.
-        if case.get("commercial_offer") or case.get("business_report") or case.get("news_lead"):
+        if ad and case.get("liveops_signal") and case.get("exact_app") and case.get("read_mode") in {"page text","article extract"}:
+            growth=bool(tr and tr["installs"] is not None and tr["installs"]>=.18)
+            options.append(_option("Segmented LiveOps: monetize non-payers",94 if growth else 90,
+                 "A read, exact-app case study describes player segments by paying status and personalized offers. These are IAP/LiveOps outcomes, not proof of an ad-revenue issue."+
+                 (" AppGoblin also models recent install growth." if growth else ""),
+                 f"I read how {app} segments offers for paying and non-paying players. "+("With installs picking up, " if growth else "")+
+                 "I'd love to explore ad yield from non-payers without affecting your LiveOps offers. Open to a quick call?",case["source"],extra=(ag,base)))
+        if case.get("commercial_offer") or case.get("business_report") or case.get("news_lead") or case.get("liveops_signal"):
             continue
         idea=case_hook(case)
         if idea and (ad or case["monetization"]):
@@ -192,6 +216,14 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
         options.append(_option("Established audience: incremental yield",88 if features.get("performance_update") else 82,
           f"AppGoblin estimates {mau:,.0f} MAU and {monthly:,.0f} monthly installs, so established-audience economics merit attention. This does not prove retention or a monetization gap. {context} should be protected.",
           f"{hook} TapMind can bring additional direct and programmatic demand. Open to a quick call?",ag,extra=(base,)))
+    if ad and features.get("battle_progression") and (paid or may_hybrid):
+        options.append(_option("Battle progression: protect in-game purchases",89,
+          "The exact game listing describes combat progression, gear or armor/potions. A purchase component is disclosed or modeled. A post-battle ad opportunity is a proposal, not a verified placement.",
+          f"I noticed {app} builds progression around battles and gear. Could TapMind help improve yield on existing ads outside combat without affecting purchases? Open to a quick 15-minute call?",base,extra=(ag,)))
+    if ad and features.get("survival_defence") and (revenue_share is not None and revenue_share>=.85):
+        options.append(_option("Survival defence: improve end-of-run yield",89,
+          "The listing describes survival/defence gameplay, and AppGoblin estimates an ad-led revenue mix. An end-of-run slot is a proposed existing placement to confirm, not a detected one.",
+          f"I noticed {app}'s survival gameplay. If you already monetize end-of-run breaks, could TapMind help improve their yield without interrupting players defending their rooms? Open to a quick call?",base,extra=(ag,)))
     # Product-specific hybrid route, not just a universal ads/IAP template.
     if ad and revenue_share is not None and revenue_share>=.55 and iap_usd>0 and features.get("merge_puzzles") and (ongoing or growth_flat):
         options.append(_option("Merge progression: preserve purchase conversion",85,
@@ -491,12 +523,12 @@ def rank_usps(identity, report, option, recipient_focus=None):
         add("Lightweight integration and fail-safe",90,
             "The app has a performance-sensitive product or explicit update/review signal. No current performance problem is diagnosed.",
             "TapMind's lightweight integration and built-in fail-safe are designed to minimize disruption.")
-    if angle in {"Ad-led revenue efficiency","Improve modeled ad yield","Earn more from growing usage","Improve modeled ad yield per active user","Improve auction yield","Publisher earnings context + app ad monetization"}:
+    if angle in {"Ad-led revenue efficiency","Improve modeled ad yield","Earn more from growing usage","Improve modeled ad yield per active user","Improve auction yield","Publisher earnings context + app ad monetization","Survival defence: improve end-of-run yield"}:
         add("Additional auction competition",86,
             "Yield or fill is the dominant research opportunity; use demand diversification and a measurable outcome.",
             "TapMind's mix of direct and programmatic demand can add bid competition and help improve yield.")
     if angle in {"Improve yield per player while protecting purchases","Merge progression: preserve purchase conversion",
-                 "Protect purchases while improving ad yield","Monetize free engagement while protecting membership"}:
+                 "Protect purchases while improving ad yield","Monetize free engagement while protecting membership","Battle progression: protect in-game purchases","Segmented LiveOps: monetize non-payers"}:
         add("Purchase-safe yield",85,
             "A hybrid or membership model makes protecting the paid experience relevant. No guarantee of purchase conversion.",
             "TapMind can add new advertiser demand while keeping ad frequency and purchase conversion in focus.")
@@ -522,6 +554,12 @@ def smart_linkedin(option,app,identity,usp):
             hook=f"Given {app}'s established driving audience, I'd prioritize ad yield without interrupting gameplay."
     elif angle=="Established audience: incremental yield":
         hook=f"Given {app}'s established audience, I'd prioritize revenue from existing ad opportunities over increasing frequency."
+    elif angle=="Segmented LiveOps: monetize non-payers":
+        hook=f"I read how {app} segments offers for paying and non-paying players. I'd explore improving ad yield from non-payers while protecting those LiveOps offers."
+    elif angle=="Battle progression: protect in-game purchases":
+        hook=f"I noticed {app} builds progression around battles and gear. I'd explore yield on existing ad placements outside combat."
+    elif angle=="Survival defence: improve end-of-run yield":
+        hook=f"With {app}'s survival gameplay, I'd focus on existing end-of-run ad opportunities, if you have them, rather than interruptions during defence."
     elif angle=="Merge progression: preserve purchase conversion":
         hook=f"Given {app}'s merge progression and in-app purchases, I'd focus on growing ad yield without disrupting the player experience."
     elif angle=="Improve yield per player while protecting purchases":

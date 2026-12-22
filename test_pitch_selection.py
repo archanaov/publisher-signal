@@ -83,7 +83,8 @@ class Selection(unittest.TestCase):
         self.ag["summaries"].pop("weekly_global_estimates")
         self.ag["summaries"]["summary"]={"ad_supported":True,"metrics":{}}
         got=ranked_suggest(self.app,[],self.ag)
-        self.assertNotEqual(got["level"],"qualification")
+        self.assertEqual(got["level"],"qualification")
+        self.assertIn("verify current app availability",got["angle"].lower())
         self.assertNotIn("The store discloses ads",got["why"])
     def test_chart_is_not_traffic_share(self):
         self.ag["summaries"].pop("weekly_global_estimates")

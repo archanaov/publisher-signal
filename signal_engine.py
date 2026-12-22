@@ -151,7 +151,7 @@ def article_key(value):
 def select_article_urls(evidence, catalog):
     """Read at most one reviewed bookmark and then the strongest independent search leads."""
     ordered = sorted(evidence, key=lambda row: (not row.get("context_only"),
-                     row.get("exact_app", False), row.get("monetization", False), bool(row.get("date"))), reverse=True)
+                     row.get("exact_app", False), row.get("monetization", False), row.get("liveops_hint",False), bool(row.get("date"))), reverse=True)
     # Reserve one of the three reads for the strongest issuer report, when available.
     reports=sorted((r for r in ordered if r.get("business_report")),
                    key=lambda r:(r.get("preview_relevant",False),r.get("date") or "", "sec.gov/Archives/" in r["source"],
@@ -228,6 +228,8 @@ def store_signals(text):
         sections=re.split(r"\bWhat[’']?s new\b\s*[:–-]\s*",text,maxsplit=1,flags=re.I)
     notes=re.split(r"\n\s*(?:#{1,6}\s+|App support|Data safety|About the developer|More by|Similar games|Flag as inappropriate)",sections[1],maxsplit=1,flags=re.I)[0][:600] if len(sections)==2 else ""
     features={
+        "battle_progression":bool(re.search(r"\b(?:battle|fight|combat)\w*\b",main,re.I) and re.search(r"\b(?:armor|armour|equipment|potions?|gear|weapon upgrades?)\b",main,re.I)),
+        "survival_defence":bool(re.search(r"\b(?:survive|survival|dawn|night)\b",main,re.I) and re.search(r"\b(?:tower.defen[cs]e|defen[cs]e|defend|monster|devil|room|attack)\w*\b",main,re.I)),
         "driving_missions":bool(re.search(r"\b(?:car|truck|bike|vehicle|driving|racing)\b",main,re.I)
                               and re.search(r"\b(?:missions?|stunts?|free.roam|open.world)\b",main,re.I)),
         "merge_puzzles":bool(re.search(r"\b(?:merge|merging)\b",main,re.I) and re.search(r"\b(?:puzzles?|story|levels?|items?)\b",main,re.I)),
@@ -354,7 +356,7 @@ class Desk:
                 return out
             name=out["identity"]["publisher"] if out["identity"] else ident
             app=(out["identity"] or {}).get("app",name)
-            brand=app.split(":")[0].strip()
+            brand=app.split(":")[0].split("™")[0].split("®")[0].strip()
             sites=(out["identity"] or {}).get("official_sites",())
             bookmarks=catalog_matches(app,name) if out["identity"] else []
             commercial_urls=[url for category,_,url,_,_ in bookmarks if category=="Publisher commercial pages"]
@@ -378,8 +380,8 @@ class Desk:
                 except RuntimeError as err:
                     out["errors"].append(str(err))
                     return []
-            hits=discover("Find individual public articles for this exact app or publisher from a publisher, ad-tech partner, or measurement company. Prefer monetization case studies about ad demand, ad revenue, yield, rewarded ads or documented formats. Separate acquisition and payback studies; also look for the publisher’s recent product launches or membership changes involving the exact app.",
-                 [f'"{brand}" in app ad monetization',f'"{lookup_name}" ad revenue case study',f'"{brand}" acquisition payback case study'])
+            hits=discover("Find individual public articles for this exact app or publisher from a publisher, ad-tech partner, or measurement company. Prefer monetization case studies about ad demand, ad revenue, yield, rewarded ads or documented formats. Separate acquisition and payback studies, and look for LiveOps monetization or payer-segment offer case studies (these describe purchase strategy, not ad yield); also look for the publisher’s recent product launches or membership changes involving the exact app.",
+                 [f'"{brand}" in app ad monetization',f'"{lookup_name}" ad revenue case study',f'"{brand}" acquisition payback case study',f'"{brand}" LiveOps monetization player segment offers case study'])
             if not hits and out["identity"]:
                 out["errors"].append("No case-study search results returned.")
             def collect(rows, verified=False):
@@ -393,7 +395,7 @@ class Desk:
                     # On a successful read, match against article text as well as the heading.
                     hay=(row["title"]+" "+row["_text"]).lower()
                     norm=lambda s:" ".join(re.findall(r"\w+",s.lower()))
-                    alias=norm((out["identity"] or {}).get("app","").split(":")[0])
+                    alias=norm((out["identity"] or {}).get("app","").split(":")[0].split("™")[0].split("®")[0])
                     exact_name=f" {norm(full_name)} " in f" {norm(hay)} "
                     exact_app=len(alias)>8 and f" {alias} " in f" {norm(hay)} "
                     exact_brand=long_listing_label and lookup_name!=name and f" {clean(lookup_name)} " in f" {clean(row['title'])} "
@@ -442,7 +444,8 @@ class Desk:
                     title_entity=f" {clean(lookup_name)} " in f" {clean(row['title'])} " or f" {clean(brand)} " in f" {clean(row['title'])} "
                     title_outcome=bool(re.search(r"fill rates?|CPMs?|ad revenue|ad monetization",row["title"],re.I))
                     rankings=bool(re.search(r"top grossing|top \d+|leaderboard|rankings",row["title"],re.I))
-                    case=case or (title_entity and title_outcome and not rankings) or (
+                    liveops_hint=bool(re.search(r"\b(?:liveops|live ops|monetization campaigns|player segments|segmented offers)\b",row["title"]+" "+row["_text"],re.I))
+                    case=case or (title_entity and liveops_hint and exact_app) or (title_entity and title_outcome and not rankings) or (
                         title_entity and host_matches(host,PARTNER_HOSTS) and bool(re.search(r"ad revenue|fill rates?|monetization|eCPM|ad earnings|advertising revenue",row["_text"],re.I)))
                     if not case or rankings or u_is_index(row["url"]):
                         funding=bool(re.search(r"\b(?:funding round|series [abc] funding|raises .{0,50} funding|raised .{0,50} funding|seed funding)\b",row["title"],re.I))
@@ -466,18 +469,22 @@ class Desk:
                                           r"reported|earn\w*|test\w*|generat\w+)\b",article_body,re.I)
                             and re.search(r"\b(?:bidding|mediat\w+|auction\w*|rewarded|interstitials?|"
                                           r"banners?|in.app ads?|ad placements?|ad demand|fill rates?)\b",article_body,re.I))
-                    kind="Mixed: acquisition and monetization signals" if acquisition and yield_signal else "Potential monetization case" if yield_signal else "Acquisition case" if acquisition else "Case study: scope unverified"
+                    liveops_signal=bool(exact_app and liveops_hint and re.search(r"\b(?:paying|payers?)\b",row["_text"],re.I)
+                        and re.search(r"\b(?:non[- ]paying|non[- ]payers?|free players)\b",row["_text"],re.I)
+                        and re.search(r"\b(?:segments?|segmented|segmentation|targeted offers|tailored offers)\b",row["_text"],re.I)
+                        and re.search(r"\b(?:offers?|campaigns?|events?|bundles?)\b",row["_text"],re.I))
+                    kind="Historical LiveOps case: payer segments" if liveops_signal else "Mixed: acquisition and monetization signals" if acquisition and yield_signal else "Potential monetization case" if yield_signal else "Acquisition case" if acquisition else "Case study: scope unverified"
                     app=(out["identity"] or {}).get("app", name)
                     full_app=clean(app)
                     app_exact=len(full_app)>=5 and f" {full_app} " in f" {clean(hay)} "
-                    short_app=app.split(":")[0].strip().rstrip("®™").strip()
+                    short_app=app.split(":")[0].split("™")[0].split("®")[0].strip()
                     in_title=len(clean(short_app))>=8 and f" {clean(short_app)} " in f" {clean(row['title'])} "
-                    scope=short_app if app_exact or (in_title and acquisition and not yield_signal) else lookup_name
+                    scope=short_app if app_exact or liveops_signal or (in_title and acquisition and not yield_signal) else lookup_name
                     if verified:
                         kind=kind.replace("Potential monetization case","Historical monetization case").replace("Mixed: acquisition and monetization signals","Historical case: acquisition and monetization")
                     out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],"kind":kind,
-                        "scope":scope,"exact_app":app_exact,"monetization":yield_signal,"acquisition":acquisition,
-                        "read_mode":row.get("read_mode","search preview"),"context_only":verified and not (yield_signal or acquisition),"_text":row["_text"]})
+                        "scope":scope,"exact_app":app_exact or (exact_app and liveops_signal),"monetization":yield_signal,"acquisition":acquisition,"liveops_signal":liveops_signal,"liveops_hint":liveops_hint,
+                        "read_mode":row.get("read_mode","search preview"),"context_only":verified and not (yield_signal or acquisition or liveops_signal),"_text":row["_text"]})
                     if len(out["evidence"])>=8:
                         break
             collect(hits)
@@ -558,7 +565,7 @@ class Desk:
                     try:
                         out["searches"]+=1
                         response=client.fetch_articles(article_urls,
-                          f"Read the actual source for listed publisher {name} and exact target app {app} (base title {brand}); distinguish similarly named sequels and other portfolio titles. Extract the specific sentence naming the target app and its operating performance in a business review, or ad monetization evidence. Include the issuer's heading and period. Read recent verified product or ad-format announcements, or the relevant section of an earnings release or PDF. Extract title, reporting period/date, correct issuer, named publisher/app, and the exact commercial evidence (advertising revenue direction, premium or open programmatic volume, demand, ad formats, or historical case-study outcome). Preserve the relevant main-text sentences, not navigation or search snippets. Distinguish issuer-wide results from app-level results. If an interim report explicitly describes the exact game’s sustained long-term operations, preserve that sentence and reporting period; never confuse a sequel with the original. Do not infer current app performance.")
+                          f"Read the actual source for listed publisher {name} and exact target app {app} (base title {brand}); distinguish similarly named sequels and other portfolio titles. Extract the specific sentence naming the target app and its operating performance in a business review, or ad monetization evidence. For a LiveOps case, preserve exact player-paying-status segmentation, offer strategy, events, and the app name; do not treat IAP results as ad yield. Include the issuer's heading and period. Read recent verified product or ad-format announcements, or the relevant section of an earnings release or PDF. Extract title, reporting period/date, correct issuer, named publisher/app, and the exact commercial evidence (advertising revenue direction, premium or open programmatic volume, demand, ad formats, or historical case-study outcome). Preserve the relevant main-text sentences, not navigation or search snippets. Distinguish issuer-wide results from app-level results. If an interim report explicitly describes the exact game’s sustained long-term operations, preserve that sentence and reporting period; never confuse a sequel with the original. Do not infer current app performance.")
                         allowed={article_key(url) for url in article_urls}
                         seen=set()
                         for row in source_rows(response,article=True):
@@ -578,11 +585,11 @@ class Desk:
                         "Read; no supported claim for this app or publisher" if article_key(url) in fetched else
                         "Article text unavailable"} for url in article_urls]
                 if (out["identity"] and out["searches"]<=DEEP_RESEARCH_CALLS-2 and not getattr(client,"rate_limited",False)
-                     and not any(not x.get("context_only") and (x.get("monetization") or x.get("business_signal") or x.get("news_signal")) for x in out["evidence"])):
+                     and not any(not x.get("context_only") and (x.get("monetization") or x.get("business_signal") or x.get("news_signal") or x.get("liveops_signal")) for x in out["evidence"])):
                     existing=out["evidence"];out["evidence"]=[]
                     collect(discover("Find a different original partner case study, official publisher ad monetization announcement, or recent shareholder letter with explicit advertising results. Exclude generic acquisition and previously read sources.",
                          [f'"{brand}" advertising revenue fill rate case study',f'"{name}" ad monetization site:admob.google.com',
-                          f'"{name}" quarterly shareholder letter advertising results',f'"{brand}" publisher ad-supported programmatic recent news',
+                          f'"{brand}" LiveOps payer segmentation monetization case study',f'"{brand}" publisher ad-supported programmatic recent news',
                           f'"{name}" "{brand}" interim report long term game operations site:hkexnews.hk']))
                     new_preview=out["evidence"];out["evidence"]=existing
                     tried={article_key(x) for x in article_urls}
@@ -590,7 +597,7 @@ class Desk:
                     if retry and not getattr(client,"rate_limited",False):
                         try:
                             out["searches"]+=1
-                            response=client.fetch_articles(retry,f"Read the precise source for {name} and exact app {app} ({brand}), not a sequel. Retrieve the issuer's title, date, period and exact relevant section on ad outcomes, recent ad monetization launch or the original app's long-term lifecycle and performance.")
+                            response=client.fetch_articles(retry,f"Read the precise source for {name} and exact app {app} ({brand}), not a sequel. Retrieve the issuer's title, date, period and exact relevant section on ad outcomes, recent ad monetization launch, exact LiveOps offer segmentation by paying status, or the original app's long-term lifecycle and performance.")
                             allowed={article_key(u) for u in retry}
                             reread=[r for r in source_rows(response,article=True) if article_key(r["url"]) in allowed and len(r["_text"].strip())>=100]
                             collect(reread,verified=True)
@@ -626,7 +633,7 @@ class Desk:
                 if not identity and is_id and summary:
                     name=summary.get("app_name") or "this app"
                     identity={"app":name,"publisher":"Unverified","source":report.get("source"),
-                              "category":summary.get("category"),"ads_disclosed":False,"iap_disclosed":False}
+                              "category":summary.get("category"),"ads_disclosed":False,"iap_disclosed":False,"availability_unverified":True}
                     out["appgoblin_only"]=True
                 if identity:
                     out["recommendation"]=ranked_suggest(identity,[],report,recipient_focus)

@@ -120,7 +120,8 @@ def extract_summary(obj,label):
                                  if isinstance(item.get(key),str) and item[key].strip()),None),
                 "category":next((item[key].strip()[:80] for item in nested for key in ("app_category","category")
                                  if isinstance(item.get(key),str) and item[key].strip()),None),
-                "ad_supported":next((item["ad_supported"] for item in nested if type(item.get("ad_supported")) is bool),None)}
+                "ad_supported":next((item["ad_supported"] for item in nested if type(item.get("ad_supported")) is bool),None),
+                "market_status":next((str(item["market_status"]).upper() for item in nested if str(item.get("market_status","")).upper() in {"PUBLISHED","REMOVED"}),None)}
     if label=="sdk_scan":
         cats=obj.get("company_categories")
         detections={}

@@ -33,7 +33,8 @@ class TestSignal(unittest.TestCase):
         out=Desk(lambda:fake).research("foo.bar")
         self.assertTrue(out["appgoblin_only"])
         self.assertIsNone(out["identity"])
-        self.assertIn("may already earn from ads",out["pitch"])
+        self.assertIn("currently live",out["pitch"])
+        self.assertEqual(out["recommendation"]["level"],"qualification")
         signals.assert_called_once_with("foo.bar")
     def test_provider_failure(self):
         fake=FakeSearch([RuntimeError("HTTP 429")])
