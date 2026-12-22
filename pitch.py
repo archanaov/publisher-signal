@@ -18,9 +18,14 @@ def case_hook(case):
             market="India"
         market = "the US" if market=="United States" else market
         fmt = next((label for pattern,label in ((r"rewarded (?:video|ad)","rewarded video"),(r"native ad","native"),(r"interstitial","interstitial"),(r"banner","banner")) if re.search(pattern,content,re.I)),None)
-        if market and fmt:
+        # Both need to be part of the same documented passage; a global
+        # navigation mention of India cannot be paired with an unrelated format.
+        paired=bool(market and fmt and re.search(
+            r"(?:"+re.escape(market)+r").{0,240}(?:"+re.escape(fmt)+r")|(?:"+re.escape(fmt)+r").{0,240}(?:"+re.escape(market)+r")",
+            content,re.I|re.S))
+        if paired:
             return ("Regional yield",f"The partner case study describes {fmt} and mentions {market}. It is historical, and the source may discuss formats and markets in aggregate.",f"I saw the work {scope} did on ad monetization across markets. If {market} is still a priority, I’d be interested in where extra demand could lift yield on placements like {fmt} without increasing ad frequency. {DEMAND} Would you be open to 15 minutes to compare where we could improve fill and net revenue per request?")
-        if re.search(r"mediat|bidding|auction",content,re.I):
+        if re.search(r"mediat|bidding|auction|fill rates?|admob|ad demand",content,re.I):
             return ("Improve auction yield",f"A partner case study reported historical monetization results for {scope}. It does not establish the live stack.",f"I read how {scope} improved fill by bringing more competition to markets where demand was thin. I’d be curious where that still matters today. {DEMAND} Would you be open to 15 minutes to compare where we could add demand you don’t already see?" if re.search(r"underserved|less mature|low.fill|demand was",content,re.I) else f"I saw the earlier work {scope} did on auction yield. Is there a market where getting more bids on the requests you already have would matter more than raising floors? {DEMAND} Open to 15 minutes to compare?")
     if acquisition:
         if re.search(r"reengag|lapsed|former players|redownload",content,re.I):
@@ -109,7 +114,7 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
             continue
         # The user's outreach is exclusively ad monetization; sponsorship evidence
         # is background only and cannot produce a sponsorship or brand deal pitch.
-        if case.get("commercial_offer") or case.get("business_report"):
+        if case.get("commercial_offer") or case.get("business_report") or case.get("news_lead"):
             continue
         idea=case_hook(case)
         if idea and (ad or case["monetization"]):
@@ -216,8 +221,11 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
         case=recent_reports[0]
         signals={"programmatic_pressure":"called out softer programmatic volume",
                  "advertising_pressure":"reported softer advertising revenue",
-                 "advertising_growth":"reported growth in advertising revenue"}
+                 "advertising_growth":"reported growth in advertising revenue",
+                 "advertising_priority":"highlighted continued strength in advertising"}
         signal=signals.get(case["business_signal"])
+        if signal and case.get("signal_window"):
+            signal+=" for the "+case["signal_window"]
         if signal:
             period=case.get("period") or "recent"
             if features.get("daily_games") and features.get("membership"):
@@ -227,9 +235,20 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
             else:
                 app_context=f"For {app}, I'd be interested in where additional demand could improve yield from existing ad inventory."
             options.append(_option("Publisher earnings context + app ad monetization",97,
-              f"The issuer's {period} report {signal} at the company level. It does not establish this app's revenue or current mediation. The app has advertising evidence; the proposed next step is incremental demand, not a diagnosed app problem.",
-              f"I noticed your {period} update {signal}. {app_context} TapMind brings direct advertiser demand alongside programmatic demand. Would you be open to a quick 15-minute call to compare where we could add value?",
-              case["source"],extra=(base,ag) if modeled_ads or provider_ads else (base,)))
+              f"The issuer ({case.get('scope','publisher')}) {period} report {signal} at the company level. It does not establish this app's revenue or current mediation. The app has advertising evidence; the proposed next step is incremental demand, not a diagnosed app problem.",
+              f"I noticed {'your parent company’s' if case.get('ownership_source') else 'your'} {period} update {signal}. {app_context} TapMind brings direct advertiser demand alongside programmatic demand. Would you be open to a quick 15-minute call to compare where we could add value?",
+              case["source"],extra=tuple(x for x in (base,ag if modeled_ads or provider_ads else None,case.get("ownership_source")) if x)))
+    if ad:
+        for case in evidence:
+            if case.get("context_only") or not case.get("news_signal"):continue
+            label={"ad_supported_launch":"announced an ad-supported offering",
+                   "programmatic_expansion":"announced an expansion of programmatic advertising",
+                   "new_ad_format":"announced a new advertising format"}.get(case["news_signal"])
+            if not label:continue
+            options.append(_option("Recent monetization development",94,
+                f"The dated source describes a publisher development: {label}. Scope is {'the app' if case.get('exact_app') else 'the publisher'}; current inventory remains unverified.",
+                f"I saw {case['scope']} {label}. If that's still a priority, I'd love to compare how TapMind's additional direct and programmatic demand could improve yield on eligible in-app placements without increasing ad frequency. Open to a 15-minute call?",
+                case["source"],extra=(base,)))
     ranked=sorted(options,key=lambda o:o["score"],reverse=True)
     distinct=[]
     for item in ranked:

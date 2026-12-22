@@ -62,3 +62,15 @@ a claim. Verified report context is scoped to the issuer, not the individual app
 and may strengthen the ad-monetization opener alongside store and AppGoblin
 evidence. Older reports and unmatched companies do not get promoted. No bulk
 collection, account upgrades, or paid fallback is enabled.
+
+
+### Adaptive source research
+
+If a first pass does not generate usable commercial evidence, the engine may
+make a bounded deeper pass (maximum eight search/read calls; at most one
+ownership proof read and two article read batches). Company ownership requires
+explicit source text from an SEC filing or verified official company website.
+Only then may the parent company's consolidated reports influence a pitch,
+with separate ownership and report citations. Publisher/partner news must
+document a concrete advertising development. The search provider's HTTP 429
+opens a circuit breaker. All these reads remain on-demand, not bulk crawling.

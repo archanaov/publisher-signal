@@ -2,10 +2,12 @@
 import json
 import re
 import time
+from datetime import date
 from pitch import ranked_suggest, clean
 from appgoblin import signals
 from source_catalog import catalog_matches
 from business_reports import report_queries, report_row
+from publisher_context import ownership_candidate,news_row,host_matches,PARTNER_HOSTS
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 from ipaddress import ip_address
 from urllib.request import Request, urlopen
@@ -14,6 +16,7 @@ from urllib.error import HTTPError, URLError
 ENDPOINT = "https://mcp.parallel.ai/mcp?tools=web_search,web_fetch"
 PROTOCOL = "2025-03-26"
 RESEARCH_CALLS = 5
+DEEP_RESEARCH_CALLS = 8
 ARTICLE_URLS = 3
 MAX_RESPONSE = 1_500_000
 PACKAGE = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+")
@@ -46,8 +49,10 @@ class Search:
     def __init__(self):
         self.session = None
         self.index = 0
+        self.rate_limited = False
 
     def rpc(self, method, params, notification=False):
+        if self.rate_limited: raise RuntimeError("Search rate limit reached; no further requests.")
         self.index += 1
         body = {"jsonrpc":"2.0","method":method,"params":params}
         if not notification:
@@ -80,6 +85,7 @@ class Search:
                         raise RuntimeError("Search response exceeded the read budget.")
                     msg = json.loads(raw)
         except HTTPError as e:
+            if e.code == 429: self.rate_limited=True
             raise RuntimeError(f"Search provider returned HTTP {e.code}; no paid fallback used.") from None
         except (URLError, TimeoutError) as e:
             raise RuntimeError(f"Search connection failed: {e}") from None
@@ -220,7 +226,7 @@ def store_signals(text):
             "review_keywords":keywords}
 
 def official_sites(text):
-    links=re.findall(r"\[(?:Website|Developer Website|App Support)\]\((https?://[^)\s]+)\)",text,re.I)
+    links=re.findall(r"\[(?:Website|public Website|Developer Website|App Support Website|App Support)\]\((https?://[^)\s]+)\)",text,re.I)
     hosts=[]
     for link in links:
         key=article_key(re.sub(r"^http:", "https:", link))
@@ -346,8 +352,11 @@ class Desk:
                     exact_brand=long_listing_label and lookup_name!=name and f" {clean(lookup_name)} " in f" {clean(row['title'])} "
                     key=article_key(row["url"])
                     if out["identity"] and key:
-                        report=report_row(row,name,sites,verified=verified)
+                        parent=out.get("parent_company") or {}
+                        report=report_row(row,parent.get("name") or name,sites if not parent else (),verified=verified,expected_cik=parent.get("cik")) or report_row(row,name,sites,verified=verified)
                         if report:
+                            if parent and report.get("scope")!=name:
+                                report["ownership_source"]=parent["source"]
                             out["evidence"].append(report)
                             if len(out["evidence"])>=8:
                                 break
@@ -376,11 +385,18 @@ class Desk:
                             continue
                     if not (exact_name or exact_app or exact_brand):
                         continue
+                    if key and out["identity"]:
+                        update=news_row(row,name,(out["identity"] or {}).get("app",name),sites,verified)
+                        if update:
+                            out["evidence"].append(update)
+                            if len(out["evidence"])>=8:break
+                            continue
                     case=bool(re.search(r"case stud(?:y|ies)|success stor(?:y|ies)|\/case[-_]?stud|\/case/",row["title"]+" "+row["url"],re.I))
                     title_entity=f" {clean(lookup_name)} " in f" {clean(row['title'])} " or f" {clean(brand)} " in f" {clean(row['title'])} "
                     title_outcome=bool(re.search(r"fill rates?|CPMs?|ad revenue|ad monetization",row["title"],re.I))
                     rankings=bool(re.search(r"top grossing|top \d+|leaderboard|rankings",row["title"],re.I))
-                    case=case or (title_entity and title_outcome and not rankings)
+                    case=case or (title_entity and title_outcome and not rankings) or (
+                        title_entity and host_matches(host,PARTNER_HOSTS) and bool(re.search(r"ad revenue|fill rates?|monetization|eCPM|ad earnings|advertising revenue",row["_text"],re.I)))
                     if not case or rankings or u_is_index(row["url"]):
                         funding=bool(re.search(r"\b(?:funding round|series [abc] funding|raises .{0,50} funding|raised .{0,50} funding|seed funding)\b",row["title"],re.I))
                         if funding and title_entity and not rankings and len(out["evidence"])<8:
@@ -434,7 +450,40 @@ class Desk:
                 reports=[x for x in out["evidence"] if x.get("business_report")]
                 ordinary=[x for x in out["evidence"] if not x.get("business_report")]
                 out["evidence"]=(sorted(reports,key=lambda r:r.get("date") or "",reverse=True)[:3]+ordinary)[:8]
-            if hasattr(client,"fetch_articles") and out["searches"] < RESEARCH_CALLS:
+            # If the listed legal publisher has no relevant report, investigate a
+            # possible parent from an exact official ownership exhibit, and search
+            # partner archives/news separately. A search preview never verifies ownership.
+            if (out["identity"] and hasattr(client,"fetch_articles") and not getattr(client,"rate_limited",False)
+                  and not any(x.get("business_report") or x.get("monetization") or x.get("news_lead") for x in out["evidence"])
+                  and out["searches"]<DEEP_RESEARCH_CALLS-2):
+                deeper=discover("Find authoritative parent-company evidence for the listed legal publisher, and original ad-tech partner monetization case studies or recent publisher news about ad revenue, demand, rewarded ads, ad-supported tiers. Prefer an SEC exhibit listing the exact subsidiary when available; never infer ownership from brand similarity.",
+                    [f'"{name}" "list of subsidiaries" site:sec.gov',f'"{name}" parent company subsidiary',
+                     f'"{brand}" "{name}" case study ad fill site:admob.google.com',
+                     f'"{brand}" ad monetization rewarded bidding demand case study',
+                     f'"{brand}" ad-supported programmatic advertising launch news'])
+                collect(deeper)
+                leads=[r for r in deeper if article_key(r["url"]) and ownership_candidate(r,name,sites)]
+                if leads and out["searches"]<DEEP_RESEARCH_CALLS-2 and not getattr(client,"rate_limited",False):
+                    lead=max(leads,key=lambda r:r.get("date") or "")
+                    try:
+                        out["searches"]+=1
+                        raw=client.fetch_articles([lead["url"]],
+                            "Read this exact official ownership source. Extract the current dated list of subsidiaries including the exact operating publisher and the named legal parent, or the explicit subsidiary-of statement. Do not infer ownership.")
+                        for row in source_rows(raw,article=True):
+                            if article_key(row["url"])!=article_key(lead["url"]):continue
+                            parent=ownership_candidate(row,name,sites)
+                            if parent and parent["verified"]:
+                                out["parent_company"]=parent
+                                break
+                    except (RuntimeError,ValueError,TypeError):
+                        out["errors"].append("Ownership source could not be verified.")
+                    parent=out.get("parent_company")
+                    if parent and out["searches"]<DEEP_RESEARCH_CALLS-1 and not getattr(client,"rate_limited",False):
+                        qs=report_queries(parent["name"],brand)
+                        if parent.get("cik"):
+                            qs.insert(0,f'"{parent["name"]}" {date.today().year} advertising revenue ad-supported results site:sec.gov/Archives/edgar/data/{parent["cik"]}')
+                        collect(discover("Find the verified legal parent's latest earnings or shareholder reports with advertising and ad-supported revenue results. Prefer SEC filings or the issuer’s own investor-relations pages. These are consolidated signals, not app performance.",qs[:5]))
+            if hasattr(client,"fetch_articles") and out["searches"] < DEEP_RESEARCH_CALLS and not getattr(client,"rate_limited",False):
                 preview=out["evidence"][:]
                 out["evidence"]=[]
                 from_catalog=[url for category,_,url,_,_ in catalog_matches(app,name)
@@ -447,7 +496,7 @@ class Desk:
                     try:
                         out["searches"]+=1
                         response=client.fetch_articles(article_urls,
-                          "Read the actual source, including the relevant section of an earnings release or PDF. Extract title, reporting period/date, correct issuer, named publisher/app, and the exact commercial evidence (advertising revenue direction, premium or open programmatic volume, demand, ad formats, or historical case-study outcome). Preserve the relevant main-text sentences, not navigation or search snippets. Distinguish issuer-wide results from app-level results. Do not infer current app performance.")
+                          "Read the actual source, including recent verified product or ad-format announcements, or the relevant section of an earnings release or PDF. Extract title, reporting period/date, correct issuer, named publisher/app, and the exact commercial evidence (advertising revenue direction, premium or open programmatic volume, demand, ad formats, or historical case-study outcome). Preserve the relevant main-text sentences, not navigation or search snippets. Distinguish issuer-wide results from app-level results. Do not infer current app performance.")
                         allowed={article_key(url) for url in article_urls}
                         seen=set()
                         for row in source_rows(response,article=True):
@@ -466,6 +515,30 @@ class Desk:
                         "Matched article evidence" if article_key(url) in accepted else
                         "Read; no supported claim for this app or publisher" if article_key(url) in fetched else
                         "Article text unavailable"} for url in article_urls]
+                if (out["identity"] and out["searches"]<=DEEP_RESEARCH_CALLS-2 and not getattr(client,"rate_limited",False)
+                     and not any(not x.get("context_only") and (x.get("monetization") or x.get("business_signal") or x.get("news_signal")) for x in out["evidence"])):
+                    existing=out["evidence"];out["evidence"]=[]
+                    collect(discover("Find a different original partner case study, official publisher ad monetization announcement, or recent shareholder letter with explicit advertising results. Exclude generic acquisition and previously read sources.",
+                         [f'"{brand}" advertising revenue fill rate case study',f'"{name}" ad monetization site:admob.google.com',
+                          f'"{name}" quarterly shareholder letter advertising results',f'"{brand}" publisher ad-supported programmatic recent news']))
+                    new_preview=out["evidence"];out["evidence"]=existing
+                    tried={article_key(x) for x in article_urls}
+                    retry=[u for u in select_article_urls(new_preview,[]) if article_key(u) not in tried][:2]
+                    if retry and not getattr(client,"rate_limited",False):
+                        try:
+                            out["searches"]+=1
+                            response=client.fetch_articles(retry,"Read the precise source for verified publisher/app advertising outcome, report date and actual statements, or recent ad monetization launch.")
+                            allowed={article_key(u) for u in retry}
+                            reread=[r for r in source_rows(response,article=True) if article_key(r["url"]) in allowed and len(r["_text"].strip())>=100]
+                            collect(reread,verified=True)
+                            accepted={article_key(x["source"]) for x in out["evidence"] if not x.get("context_only")}
+                            fetched={article_key(x["url"]) for x in reread}
+                            article_stats["attempted"]+=len(retry)
+                            article_stats["read"]+=len(fetched)
+                            article_stats["matched"]=len(accepted)
+                            out["article_results"].extend({"url":u,"status":"Matched article evidence" if article_key(u) in accepted else "Read; no supported claim for this app or publisher" if article_key(u) in fetched else "Article text unavailable"} for u in retry)
+                        except (RuntimeError,ValueError,TypeError):
+                            out["errors"].append("Second-pass article read unavailable.")
                 collected={article_key(x["source"]) for x in out["evidence"]}
                 for row in preview:
                     key=article_key(row["source"])

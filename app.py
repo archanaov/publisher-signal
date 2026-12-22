@@ -49,6 +49,10 @@ with analysis_tab:
             i=r["identity"]
             st.subheader(i["app"])
             st.write(i["publisher"])
+            if r.get("parent_company"):
+                parent=r["parent_company"]
+                st.write("Verified parent: "+parent["name"])
+                st.link_button("Ownership evidence",parent["source"])
             st.link_button("Official store evidence",i["source"])
             if i["ads_disclosed"]:
                 st.caption("Store listing discloses ads. Active mediation, traffic, and placements are unverified.")
