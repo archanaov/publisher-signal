@@ -195,6 +195,13 @@ def source_rows(result, article=False):
                                    "article extract" if article else "search preview"})
     return output
 
+def clean_store_title(title):
+    """The listing's SEO title can have store boilerplate in multiple languages."""
+    parts=re.split(r"\s+[-–—|]\s+",title.strip())
+    if len(parts)>1 and re.search(r"\b(?:Google Play|App Store)\b",parts[-1],re.I):
+        parts=parts[:-1]
+    return " - ".join(parts).strip()
+
 def store_signals(text):
     found=[]
     patterns=(
@@ -215,7 +222,18 @@ def store_signals(text):
                 keywords.append(term)
     # Product attributes from listing material, not unrelated user reviews.
     main=review_part[0]
+    # Keep explicit product facts separate from inferred monetization opportunities.
+    sections=re.split(r"(?:^|\n)\s*#{0,6}\s*(?:What[’']?s new|What is new)\s*(?:\n|$)",text,maxsplit=1,flags=re.I)
+    if len(sections)==1:
+        sections=re.split(r"\bWhat[’']?s new\b\s*[:–-]\s*",text,maxsplit=1,flags=re.I)
+    notes=re.split(r"\n\s*(?:#{1,6}\s+|App support|Data safety|About the developer|More by|Similar games|Flag as inappropriate)",sections[1],maxsplit=1,flags=re.I)[0][:600] if len(sections)==2 else ""
     features={
+        "driving_missions":bool(re.search(r"\b(?:car|truck|bike|vehicle|driving|racing)\b",main,re.I)
+                              and re.search(r"\b(?:missions?|stunts?|free.roam|open.world)\b",main,re.I)),
+        "merge_puzzles":bool(re.search(r"\b(?:merge|merging)\b",main,re.I) and re.search(r"\b(?:puzzles?|story|levels?|items?)\b",main,re.I)),
+        "performance_update":bool(re.search(r"\b(?:improv\w*|optim[izs]\w*|enhanc\w*)\b.{0,40}\b(?:performance|stability|low.end devices)\b|\b(?:performance|stability)\b.{0,40}\b(?:improv\w*|optim[izs]\w*)\b",notes,re.I|re.S)),
+        "stunt_update":bool(re.search(r"\b(?:new|added)\b.{0,30}\bstunt(?:s| levels?)?\b|\bstunt(?:s| levels?)?\b.{0,30}\badded\b",notes,re.I|re.S)),
+        "content_update":bool(re.search(r"\b(?:new|added)\b.{0,30}\b(?:levels|chapters|missions|modes|events)\b",notes,re.I|re.S)),
         "daily_games":bool(re.search(r"\bdaily\b.{0,50}\b(?:games?|puzzles?|crosswords?)\b|\b(?:games?|puzzles?|crosswords?)\b.{0,50}\bdaily\b",main,re.I)),
         "membership":bool(re.search(r"\b(?:membership|members.only|VIP members|subscription|paid members)\b",main,re.I)),
         "immersive_game":bool(re.search(r"\bMMORPG\b|open[- ]world.{0,30}\b(?:game|RPG)\b|\b(?:multiplayer role.playing|immersive RPG)\b",main,re.I)),
@@ -255,11 +273,11 @@ def exact_listing(rows, ident):
                 and parse_qs(u.query).get("id") == [ident]):
             match = re.search(r"\[([^\]\n]{2,100})\]\(https://play\.google\.com/store/apps/(?:dev\?id=|developer\?id=)", row["_text"])
             if match:
-                return {"app":row["title"].split(" - Apps on Google Play")[0], "publisher":match.group(1), "source":row["url"], "ads_disclosed":bool(re.search(r"contains[\s*_\-]+ads",row["_text"],re.I)), "official_sites":official_sites(row["_text"]), **store_signals(row["_text"])}
+                return {"app":clean_store_title(row["title"]), "publisher":match.group(1), "source":row["url"], "ads_disclosed":bool(re.search(r"contains[\s*_\-]+ads",row["_text"],re.I)), "official_sites":official_sites(row["_text"]), **store_signals(row["_text"])}
         if u.netloc == "apps.apple.com" and u.path.endswith("/id"+ident):
             match = re.search(r"Developer\s*\n+\s*([^\n]{2,100})",row["_text"])
             if match:
-                return {"app":row["title"].split(" - App Store")[0],"publisher":match.group(1),"source":row["url"],"ads_disclosed":False, "official_sites":official_sites(row["_text"]), **store_signals(row["_text"])}
+                return {"app":clean_store_title(row["title"]),"publisher":match.group(1),"source":row["url"],"ads_disclosed":False, "official_sites":official_sites(row["_text"]), **store_signals(row["_text"])}
     for row in rows:
         u=urlsplit(row["url"])
         if u.netloc != "play.google.com" or u.path not in {"/store/apps/developer","/store/apps/dev"}:
@@ -295,14 +313,31 @@ class Desk:
             out["appgoblin"]=signals(ident)
         try:
             out["searches"]+=1
-            identity=source_rows(client.search("Find the exact official Google Play or Apple App Store publisher listing. Include the exact app listing's ad disclosure, app name, developer, description, daily games/content, membership or subscription, video and existing ad placements if explicitly documented. Use only public product and company evidence, not individuals.",[f"{ident} app official store",f"site:play.google.com {ident} official listing"]))
+            identity=source_rows(client.search("Find the exact official Google Play or Apple App Store publisher listing. Include the exact app listing's ad disclosure, app name, developer, description, daily games/content, membership or subscription, video, specific gameplay mechanics or app features, the current What’s new section (release notes, feature additions, performance improvements), and existing ad placements if explicitly documented. Use only public product and company evidence, not individuals.",[f"{ident} app official store",f"site:play.google.com {ident} official listing"]))
             out["identity"]=exact_listing(identity,ident)
-            if (not out["identity"] or not out["identity"]["ads_disclosed"] or not out["identity"].get("iap_disclosed") or not any(out["identity"].get("product_features",{}).values())) and PACKAGE.fullmatch(ident) and hasattr(client,"fetch"):
+            ag_metrics=((out.get("appgoblin") or {}).get("summaries",{}).get("summary",{}).get("metrics",{}))
+            ag_mau=ag_metrics.get("Estimated monthly active users")
+            ag_installs=ag_metrics.get("Estimated monthly installs")
+            established=type(ag_mau) in (int,float) and type(ag_installs) in (int,float) and ag_mau>=25000 and ag_installs>0 and ag_mau/ag_installs>=10
+            initial_features=(out["identity"] or {}).get("product_features",{})
+            needs_update=established and not any(initial_features.get(k) for k in ("performance_update","stunt_update","content_update"))
+            if (not out["identity"] or not out["identity"]["ads_disclosed"] or not out["identity"].get("iap_disclosed") or not any(initial_features.values()) or needs_update) and PACKAGE.fullmatch(ident) and hasattr(client,"fetch"):
                 out["searches"]+=1
                 exact=f"https://play.google.com/store/apps/details?id={ident}"
                 try:
-                    fetched=client.fetch(exact,"Official product name, developer account link, exact Contains ads and In-app purchases disclosures, and main product features (subscriptions, membership, free daily content, games, video, ad placement descriptions) from the listing.")
-                    verified=exact_listing(source_rows(fetched),ident)
+                    fetched=client.fetch(exact,"Official product name, developer account link, exact Contains ads and In-app purchases disclosures, and main product features (subscriptions, membership, free daily content, game mechanics, video, ad placement descriptions), plus exact What’s new release-note section in English from the listing.")
+                    fetched_rows=source_rows(fetched,article=True)
+                    verified=exact_listing(fetched_rows,ident)
+                    if not verified and out["identity"]:
+                        # The exact listing was already verified. A subsequent read may
+                        # omit the developer link while still containing valid store details.
+                        for candidate in fetched_rows:
+                            u=urlsplit(candidate["url"])
+                            if u.netloc=="play.google.com" and u.path=="/store/apps/details" and parse_qs(u.query).get("id")==[ident]:
+                                body=candidate["_text"]
+                                verified={**out["identity"],**store_signals(body),
+                                          "ads_disclosed":bool(re.search(r"contains[\s*_\-]+ads",body,re.I))}
+                                break
                     if verified:
                         previous=out["identity"] or {}
                         out["identity"]={**previous,**verified,
@@ -311,6 +346,10 @@ class Desk:
                             "iap_disclosed":bool(previous.get("iap_disclosed") or verified.get("iap_disclosed"))}
                 except (RuntimeError,ValueError) as err:
                     out["errors"].append(str(err))
+            if out["identity"]:
+                ag_name=((out.get("appgoblin") or {}).get("summaries",{}).get("summary",{}).get("app_name"))
+                if ag_name and clean(clean_store_title(ag_name))==clean(out["identity"]["app"]):
+                    out["identity"]["app"]=clean_store_title(ag_name)
             if not out["identity"] and is_id:
                 return out
             name=out["identity"]["publisher"] if out["identity"] else ident

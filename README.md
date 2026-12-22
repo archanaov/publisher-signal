@@ -85,3 +85,6 @@ shows which kinds of evidence were verified and which remain unverified.
 
 ### LinkedIn opener ranking
 For each exact app ID, available AppGoblin metrics are assessed alongside independently researched case studies, issuer reports, industry news and store signals. The strongest substantiated angle becomes a short LinkedIn draft; the other scored angles and supporting sources remain available. Continuing installs, modeled ad/IAP share, complete-week change in revenue vs active users, chart history and SDK detections are distinct signals, not proof of live mediation, publisher revenue or causality. A longer draft is also available. No extra provider routes were added.
+
+### Match the TapMind capability separately
+The engine compares estimated active audience versus recent installs (not a retention cohort), exact product mechanics and store release notes, the revenue mix and source-specific reports. It then ranks opportunity-specific TapMind capabilities: conditional AdMob/MAX/LevelPlay integration, the lightweight AdMob adapter, regional demand, finance advertiser verticals, balanced auction demand, IAP protection and performance-focused integration. Multiple mediation detections cannot establish the active platform. The selected proposition and caveats are visible separately. Operator-supplied product claims are not guaranteed publisher outcomes.

@@ -125,6 +125,11 @@ with analysis_tab:
             rec=r["recommendation"]
             st.subheader(rec["angle"])
             st.write(rec["why"])
+            if rec.get("selected_usp") and rec["selected_usp"]["key"]!="qualify":
+                u=rec["selected_usp"]
+                st.write(f"**Best-fit TapMind USP:** {u['key']}")
+                st.caption(u["why"])
+                st.caption("TapMind capabilities are operator-provided; no publisher performance or integration result is guaranteed.")
             st.caption(f"Strongest matched angle: {rec.get('score',0)} research points (heuristic, not a performance forecast).")
             for j,source in enumerate(rec.get("sources") or [rec["source"]],1):
                 st.link_button(f"Evidence behind this opener {j}",source)
