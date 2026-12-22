@@ -255,43 +255,241 @@ def csv_bytes(rows):
     return out.getvalue().encode("utf-8-sig")
 
 
-def render_geo_tab(st, token=None):
-    """Call from the existing passphrase-gated Streamlit app only.
-    Pass approved token from existing config (or APPGOBLIN_API_KEY env); never display it.
-    No data upload or cache outside private session, no public repo input/output.
-    """
+# Durable checkpoints, stored in the private app server filesystem only.
+# They intentionally contain only IDs, statuses and aggregate result fields.
+import sqlite3
+import uuid
+from pathlib import Path
+
+class Checkpoint:
+    LEASE_SECONDS = 120
+    def __init__(self,path=None):
+        if path is None:
+            path=os.environ.get("GEO_CHECKPOINT_DB") or str(Path.home()/".publisher_signal_private"/"geo.sqlite3")
+        self.path=Path(path)
+        self.path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+        if self.path.is_symlink(): raise ValueError("Checkpoint database must not be a symlink")
+        if not self.path.exists():
+            try:
+                fd=os.open(self.path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
+                os.close(fd)
+            except FileExistsError: pass
+        os.chmod(self.path,0o600)
+        self._init()
+
+    def _db(self):
+        con=sqlite3.connect(self.path,timeout=10)
+        con.execute("PRAGMA busy_timeout=10000")
+        return con
+
+    def _init(self):
+        with self._db() as db:
+            db.executescript("""
+            CREATE TABLE IF NOT EXISTS batches(
+                digest TEXT PRIMARY KEY, ids_json TEXT NOT NULL, updated REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS attempts(
+                digest TEXT NOT NULL, id TEXT NOT NULL, phase TEXT NOT NULL,
+                result_json TEXT, started REAL NOT NULL,
+                PRIMARY KEY(digest,id));
+            CREATE TABLE IF NOT EXISTS geo_lock(
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                owner TEXT, until_ts REAL NOT NULL DEFAULT 0,
+                last_start REAL NOT NULL DEFAULT 0);
+            INSERT OR IGNORE INTO geo_lock(singleton,until_ts,last_start) VALUES(1,0,0);
+            """)
+
+    def start(self,ids):
+        if len(ids)>MAX_ROWS: raise ValueError("Too many input rows")
+        ids=[normalize_id(x)[0] for x in ids]
+        digest=hashlib.sha256(json.dumps(ids).encode()).hexdigest()
+        with self._db() as db:
+            db.execute("INSERT OR IGNORE INTO batches VALUES(?,?,?)",(digest,json.dumps(ids),time.time()))
+            db.execute("UPDATE batches SET updated=? WHERE digest=?",(time.time(),digest))
+        return digest
+
+    def latest(self):
+        with self._db() as db:
+            row=db.execute("SELECT digest FROM batches ORDER BY updated DESC LIMIT 1").fetchone()
+        return row[0] if row else None
+
+    def load(self,digest):
+        if not digest: return None
+        with self._db() as db:
+            row=db.execute("SELECT ids_json FROM batches WHERE digest=?",(digest,)).fetchone()
+            entries=db.execute("SELECT id,phase,result_json FROM attempts WHERE digest=?",(digest,)).fetchall()
+        if not row:return None
+        b=Batch(json.loads(row[0]))
+        for app_id,phase,record in entries:
+            b.attempted.add(app_id)
+            if phase=="done" and record:
+                b.cache[app_id]=json.loads(record)
+            else:
+                b.cache[app_id]=_empty(app_id,"manual_review",
+                      "request may have started before interruption; never retried automatically")
+        return b
+
+    def acquire(self,owner):
+        now=time.time()
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            cur=db.execute("UPDATE geo_lock SET owner=?,until_ts=? WHERE singleton=1 AND (owner IS NULL OR until_ts<=?)",
+                 (owner,now+self.LEASE_SECONDS,now))
+            return cur.rowcount==1
+
+    def release(self,owner):
+        with self._db() as db:
+            db.execute("UPDATE geo_lock SET owner=NULL,until_ts=0 WHERE singleton=1 AND owner=?",(owner,))
+
+    def claim(self,digest,app_id,owner):
+        """Commit an in-flight record BEFORE any provider call. Primary key is dedup guard."""
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT owner,until_ts,last_start FROM geo_lock WHERE singleton=1").fetchone()
+            now=time.time()
+            if not row or row[0]!=owner or row[1]<now:
+                raise StopBatch("Checkpoint run lease expired; reconnect and resume only pending IDs.")
+            cur=db.execute("INSERT OR IGNORE INTO attempts(digest,id,phase,result_json,started) VALUES(?,?, 'inflight',NULL,?)",
+                  (digest,app_id,now))
+            if not cur.rowcount:return None
+            db.execute("UPDATE batches SET updated=? WHERE digest=?",(now,digest))
+            db.execute("UPDATE geo_lock SET until_ts=?,last_start=? WHERE singleton=1",
+                 (now+self.LEASE_SECONDS,max(now,row[2]+MIN_INTERVAL)))
+            return max(0,row[2]+MIN_INTERVAL-now)
+
+    def finish(self,digest,app_id,result):
+        # Explicit projection prevents accidental storage of raw details.
+        clean={k:result.get(k,"") for k in FIELDNAMES if k!="row"}
+        if any(not isinstance(v,(str,int,float,bool,type(None))) for v in clean.values()):
+            raise ValueError("Checkpoint can store aggregate scalars only")
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("UPDATE attempts SET phase='done',result_json=? WHERE digest=? AND id=? AND phase='inflight'",
+                       (json.dumps(clean,allow_nan=False),digest,app_id))
+            db.execute("UPDATE batches SET updated=? WHERE digest=?",(time.time(),digest))
+
+    def run(self,digest,api,limit=25,progress=None):
+        """Bounded synchronous chunk. Claim -> call -> atomic summary; never retries in-flight."""
+        owner=uuid.uuid4().hex
+        if not self.acquire(owner):return "Another chunk is running or interrupted; wait up to two minutes before resume."
+        halt=""
+        try:
+            b=self.load(digest)
+            if b is None: raise ValueError("Unknown checkpoint")
+            for app_id in b.pending()[:min(max(0,int(limit)),50)]:
+                if getattr(api,"exhausted",False) or getattr(api,"calls",0)>=MAX_REQUESTS:
+                    halt="Free allowance exhausted; never-requested IDs remain pending.";break
+                wait=self.claim(digest,app_id,owner)
+                if wait is None:continue
+                if wait:time.sleep(wait)
+                try:
+                    record=api.fetch(app_id)
+                except StopBatch as e:
+                    self.finish(digest,app_id,_empty(app_id,"manual_review",
+                        "request may have started; no automatic retry"))
+                    halt=str(e);break
+                self.finish(digest,app_id,record)
+                if progress:
+                    b=self.load(digest)
+                    progress(len(b.attempted),len(b.attempted)+len(b.pending()))
+        finally:
+            self.release(owner)
+        return halt
+
+    def import_csv(self,text):
+        """Restore a prior CSV download, labeling saved summaries as imported not reverified."""
+        reader=csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
+        if not reader.fieldnames or set(reader.fieldnames)!=set(FIELDNAMES):
+            raise ValueError("Not a compatible geo-results CSV")
+        rows=list(reader)
+        if len(rows)>MAX_ROWS:raise ValueError("Too many checkpoint rows")
+        if any(r.get("row")!=str(i) for i,r in enumerate(rows,start=1)):
+            raise ValueError("Checkpoint row numbering is invalid")
+        ids=[]; seen={}; imported={}
+        statuses={"pending","invalid","unavailable","estimated","limited","partial","tie","stopped","manual_review"}
+        for r in rows:
+            app_id,bad=normalize_id(r.get("bundle_id"))
+            ids.append(app_id)
+            status=r.get("status")
+            if status not in statuses: raise ValueError("Unrecognized checkpoint status")
+            if bad:
+                if status!="invalid":raise ValueError("Invalid bundle ID in checkpoint")
+                continue
+            if status=="invalid": raise ValueError("Unexpected invalid status in checkpoint")
+            compare={k:r.get(k,"") for k in FIELDNAMES if k!="row"}
+            if app_id in seen and compare!=seen[app_id]:
+                raise ValueError("Conflicting duplicate results in checkpoint")
+            seen[app_id]=compare
+            if status=="pending":continue
+            result=_empty(app_id,"manual_review" if status=="stopped" else status,"")
+            for k in ("top_country","estimated_installs","share_of_comparable_tracked_country_installs_pct",
+                      "top_3_countries","comparable_countries","tracked_countries","missing_countries",
+                      "window_start","window_end_exclusive","data_as_of"):
+                result[k]=r.get(k,"")
+            # Imported aggregate values stay visibly provenance-labeled, never claimed as fresh evidence.
+            result["reason"]=(r.get("reason") or "")+"; restored from user-downloaded CSV, not revalidated"
+            imported[app_id]=result
+        digest=self.start(ids)
+        # Never overwrite local attempts, including uncertain in-flight claims.
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for app_id,result in imported.items():
+                db.execute("INSERT OR IGNORE INTO attempts VALUES(?,?, 'done',?,?)",
+                             (digest,app_id,json.dumps(result),time.time()))
+        return digest
+
+    def export(self,digest):
+        b=self.load(digest)
+        if b is None:raise ValueError("Unknown checkpoint")
+        return csv_bytes(b.rows())
+
+
+def render_geo_tab(st,token=None):
+    """Private gated UI. Explicit chunks only; SQLite persists across browser reconnect."""
     st.header("Estimated app install geography")
-    st.caption("AppGoblin's estimated installs by country, not actual active-user traffic or ad impressions. Last four complete available weeks; missing or stale geography is not guessed.")
+    st.caption("AppGoblin estimated recent installs, not actual active-user traffic or ad impressions.")
     if token is None and os.environ.get("APPGOBLIN_FREE_APPROVED")=="1":
         token=os.environ.get("APPGOBLIN_API_KEY")
-    upload=st.file_uploader("CSV bundle IDs, optional",type=["csv","txt"],key="geo_batch_input")
-    typed=st.text_area("Or enter bundle IDs, one per line",key="geo_batch_text")
-    try:
-        text=upload.getvalue().decode("utf-8-sig") if upload else typed
-        ids=parse_ids(text)
-    except (ValueError,UnicodeError) as e:
-        st.error(str(e)); return
-    if not ids: return
-    digest=hashlib.sha256(json.dumps(ids).encode()).hexdigest()
-    old=st.session_state.get("geo_batch_state")
-    if not old or old[0]!=digest:
-        st.session_state["geo_batch_state"]=(digest,Batch(ids))
-    batch=st.session_state["geo_batch_state"][1]
-    st.write(f"{len(ids)} input rows · {len(batch.attempted)} unique IDs attempted · {len(batch.pending())} valid unique IDs remaining")
-    st.caption("Results stay in this browser session; download CSV after a batch. If a runtime restarts, completed results otherwise cannot be recovered. The parent app can supply a private checkpoint store if approved.")
-    limit=st.select_slider("Unique IDs in next batch",options=[5,25,50,100,200,500,1000],value=25,key="geo_batch_limit")
-    if st.button("Run / resume next batch",disabled=not token or not batch.pending(),key="geo_batch_run"):
-        if not token: st.error("AppGoblin API not configured.");return
-        # Respect the persistent per-session rate pacing across batch starts, including short batches.
-        if st.session_state.get("geo_batch_last_call"):
-            time.sleep(max(0,MIN_INTERVAL-(time.monotonic()-st.session_state["geo_batch_last_call"])))
-        api=GeoAPI(token)
+    try: cp=Checkpoint()
+    except (OSError,sqlite3.Error,ValueError):
+        st.error("Private checkpoint storage unavailable; no live requests will run.");return
+    restore=st.file_uploader("Restore previously downloaded geo results CSV (optional)",type=["csv"],key="geo_checkpoint_restore")
+    if restore:
+        confirmed=st.checkbox("This backup is from after the last executed chunk, with no subsequent unrecorded calls.",key="geo_checkpoint_latest_confirm")
+    else:
+        confirmed=False
+    if restore and st.button("Restore checkpoint",disabled=not confirmed,key="geo_checkpoint_restore_button"):
+        try:
+            st.session_state["geo_digest"]=cp.import_csv(restore.getvalue().decode("utf-8-sig"))
+            st.success("Checkpoint restored. Saved results will not be fetched again.")
+        except (ValueError,UnicodeError,sqlite3.Error):
+            st.error("Checkpoint incompatible or invalid; nothing restored.")
+    source=st.file_uploader("New CSV bundle ID list (optional)",type=["csv","txt"],key="geo_batch_input")
+    typed=st.text_area("Or enter new IDs, one per line",key="geo_batch_text")
+    if source or typed:
+        try:
+            ids=parse_ids(source.getvalue().decode("utf-8-sig") if source else typed)
+            if ids and st.button("Load new list / reopen matching checkpoint",key="geo_checkpoint_start"):
+                st.session_state["geo_digest"]=cp.start(ids)
+        except (ValueError,UnicodeError):
+            st.error("Invalid bundle input.")
+    digest=st.session_state.get("geo_digest") or cp.latest()
+    b=cp.load(digest)
+    if not b: return
+    st.session_state["geo_digest"]=digest
+    st.write(f"{len(b.ids)} input rows · {len(b.attempted)} distinct IDs attempted · {len(b.pending())} valid unique IDs never requested.")
+    st.caption("Each ID checkpoints before and after its request. Interrupted or uncertain requests require manual review and are never retried. The server's local file survives browser reconnect but can disappear on host restart; download a checkpoint after each chunk. Only restore a CSV made after the last executed chunk. A stale backup cannot prove that its pending IDs were never requested.")
+    size=st.select_slider("Unique IDs in next explicit chunk",options=[5,10,25,50],value=25,key="geo_batch_limit")
+    if st.button("Run / resume never-requested IDs",disabled=not token or not b.pending(),key="geo_batch_run"):
+        if not token:return
         bar=st.progress(0)
-        def progress(done,total): bar.progress(min(1,done/max(1,total)))
-        batch.run(api,limit,progress)
-        if api._last is not None: st.session_state["geo_batch_last_call"]=api._last
-    if batch.halted: st.warning(batch.halted)
-    rows=batch.rows()
-    st.dataframe(rows,use_container_width=True)
-    st.download_button("Download geo results CSV",csv_bytes(rows),
-        file_name="app_install_geography.csv",mime="text/csv",key="geo_batch_download")
+        def progress(done,total):bar.progress(min(1,done/max(1,total)))
+        try:
+            halt=cp.run(digest,GeoAPI(token),size,progress)
+            if halt:st.warning(halt)
+        except (OSError,sqlite3.Error,ValueError,StopBatch):
+            st.warning("Chunk interrupted. In-flight ID needs manual review; untouched IDs remain available.")
+        b=cp.load(digest)
+    if b:
+        st.dataframe(b.rows(),use_container_width=True)
+        st.download_button("Download results / backup checkpoint CSV",cp.export(digest),
+            file_name="app_install_geography_checkpoint.csv",mime="text/csv",key="geo_batch_download")

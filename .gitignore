@@ -5,3 +5,6 @@ __pycache__/
 *.pyc
 
 publisher_signal.sqlite*
+.publisher_signal_private/
+geo.sqlite3*
+app_install_geography_checkpoint.csv
