@@ -5,6 +5,7 @@ import time
 from pitch import ranked_suggest, clean
 from appgoblin import signals
 from source_catalog import catalog_matches
+from business_reports import report_queries, report_row
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 from ipaddress import ip_address
 from urllib.request import Request, urlopen
@@ -145,7 +146,11 @@ def select_article_urls(evidence, catalog):
     """Read at most one reviewed bookmark and then the strongest independent search leads."""
     ordered = sorted(evidence, key=lambda row: (not row.get("context_only"),
                      row.get("exact_app", False), row.get("monetization", False), bool(row.get("date"))), reverse=True)
-    all_urls = list(catalog[:1]) + [r["source"] for r in ordered] + list(catalog[1:])
+    # Reserve one of the three reads for the strongest issuer report, when available.
+    reports=sorted((r for r in ordered if r.get("business_report")),
+                   key=lambda r:(r.get("date") or "", "sec.gov/Archives/" in r["source"],
+                                 bool(re.search(r"reports|results|earnings",r["title"],re.I))),reverse=True)
+    all_urls = [r["source"] for r in reports[:1]] + list(catalog[:1]) + [r["source"] for r in ordered if not r.get("business_report")] + [r["source"] for r in reports[1:]] + list(catalog[1:])
     selected, seen = [], set()
     for url in all_urls:
         key = article_key(url)
@@ -207,7 +212,7 @@ def store_signals(text):
     features={
         "daily_games":bool(re.search(r"\bdaily\b.{0,50}\b(?:games?|puzzles?|crosswords?)\b|\b(?:games?|puzzles?|crosswords?)\b.{0,50}\bdaily\b",main,re.I)),
         "membership":bool(re.search(r"\b(?:membership|members.only|VIP members|subscription|paid members)\b",main,re.I)),
-        "editorial_video":bool(re.search(r"\b(?:news|journalism|editorial|articles?|newsroom)\b",main,re.I) and re.search(r"\b(?:videos?|video content)\b",main,re.I)),
+        "editorial_video":bool(re.search(r"\b(?:newsroom|journalism|editorial content|news articles?|news & magazines|celebrity news|breaking(?: [a-z]+){0,3} news)\b",main,re.I) and re.search(r"\b(?:videos?|video content)\b",main,re.I)),
     }
     return {"iap_disclosed":bool(re.search(r"in[- ]app purchases",text,re.I)),
             "product_features":features,
@@ -339,13 +344,20 @@ class Desk:
                     exact_name=f" {norm(full_name)} " in f" {norm(hay)} "
                     exact_app=len(alias)>8 and f" {alias} " in f" {norm(hay)} "
                     exact_brand=long_listing_label and lookup_name!=name and f" {clean(lookup_name)} " in f" {clean(row['title'])} "
+                    key=article_key(row["url"])
+                    if out["identity"] and key:
+                        report=report_row(row,name,sites,verified=verified)
+                        if report:
+                            out["evidence"].append(report)
+                            if len(out["evidence"])>=8:
+                                break
+                            continue
                     if verified:
                         body_words=norm(row["_text"])
                         exact_label=any(len(label)>=4 and f" {label} " in f" {body_words} "
                                         for label in {norm(full_name), alias, norm(lookup_name)} if label)
                         if not exact_label:
                             continue
-                    key=article_key(row["url"])
                     host=urlsplit(key).hostname if key else ""
                     first_party=(key in reviewed_commercial and bool(key)
                                  or any(host==site or host.endswith("."+site) for site in sites))
@@ -370,7 +382,7 @@ class Desk:
                     rankings=bool(re.search(r"top grossing|top \d+|leaderboard|rankings",row["title"],re.I))
                     case=case or (title_entity and title_outcome and not rankings)
                     if not case or rankings or u_is_index(row["url"]):
-                        funding=bool(re.search(r"\b(?:funding round|series [abc]|raises|raised|investment)\b",row["title"],re.I))
+                        funding=bool(re.search(r"\b(?:funding round|series [abc] funding|raises .{0,50} funding|raised .{0,50} funding|seed funding)\b",row["title"],re.I))
                         if funding and title_entity and not rankings and len(out["evidence"])<8:
                             out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],"kind":"Funding lead: verify with the company or investor","scope":lookup_name,"exact_app":False,"monetization":False,"acquisition":False,"context_only":True})
                         continue
@@ -406,9 +418,22 @@ class Desk:
                     if len(out["evidence"])>=8:
                         break
             collect(hits)
-            if out["identity"] and out["searches"] < RESEARCH_CALLS-1 and not any(r["monetization"] for r in out["evidence"]):
-                collect(discover("Find publisher-side articles reporting historical ad fill, revenue or auction yield for this publisher. Prefer the original publisher or named ad-tech partner; omit unrelated portfolio titles.",
-                    [f'"{brand}" fill rate bidding case study',f'"{lookup_name}" ads publisher success story',f'"{brand}" ad monetization partner']))
+            if out["identity"] and out["searches"] < RESEARCH_CALLS-1:
+                report_hits=discover("Find official quarterly earnings results, shareholder updates, investor-relations reports or SEC 10-Q filings of this exact publisher. Prefer recent documents that describe advertising revenue, demand, programmatic volume, or new ad-supported products. Keep results specifically tied to the legal issuer; also seek ad monetization case studies if no report exists.",
+                    report_queries(name,brand)+[f'"{brand}" fill rate bidding case study'])
+                # Put matched report leads first; retain case study leads within budget.
+                old_evidence=out["evidence"]
+                out["evidence"]=[]
+                collect(report_hits)
+                fresh=out["evidence"]
+                combined=fresh+old_evidence
+                seen=set();out["evidence"]=[]
+                for row in sorted(combined,key=lambda x:bool(x.get("business_report")),reverse=True):
+                    if row["source"] not in seen:
+                        out["evidence"].append(row);seen.add(row["source"])
+                reports=[x for x in out["evidence"] if x.get("business_report")]
+                ordinary=[x for x in out["evidence"] if not x.get("business_report")]
+                out["evidence"]=(sorted(reports,key=lambda r:r.get("date") or "",reverse=True)[:3]+ordinary)[:8]
             if hasattr(client,"fetch_articles") and out["searches"] < RESEARCH_CALLS:
                 preview=out["evidence"][:]
                 out["evidence"]=[]
@@ -422,7 +447,7 @@ class Desk:
                     try:
                         out["searches"]+=1
                         response=client.fetch_articles(article_urls,
-                          "Read the source article. Extract its title and date, named publisher or app, documented outcome and exact ad format if stated. For official sponsorship pages, retain the specific commercial offers described in the main text. Do not infer current ad performance.")
+                          "Read the actual source, including the relevant section of an earnings release or PDF. Extract title, reporting period/date, correct issuer, named publisher/app, and the exact commercial evidence (advertising revenue direction, premium or open programmatic volume, demand, ad formats, or historical case-study outcome). Preserve the relevant main-text sentences, not navigation or search snippets. Distinguish issuer-wide results from app-level results. Do not infer current app performance.")
                         allowed={article_key(url) for url in article_urls}
                         seen=set()
                         for row in source_rows(response,article=True):

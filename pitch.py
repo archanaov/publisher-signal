@@ -109,7 +109,7 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
             continue
         # The user's outreach is exclusively ad monetization; sponsorship evidence
         # is background only and cannot produce a sponsorship or brand deal pitch.
-        if case.get("commercial_offer"):
+        if case.get("commercial_offer") or case.get("business_report"):
             continue
         idea=case_hook(case)
         if idea and (ad or case["monetization"]):
@@ -208,6 +208,28 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
         options.append(_option("Qualify ad monetization",9,why,
             f"Is in-app ad monetization part of {app}'s current strategy? If so, I'd love to understand which existing ad formats or markets you're focusing on and whether TapMind could bring additional demand. Open to a quick chat?",
             base,"qualification",extra=extra))
+    # A matched report adds business timing/context; never assign group figures to an app.
+    recent_reports=sorted((c for c in evidence if c.get("business_report") and not c.get("context_only")
+                           and c.get("business_signal") and c.get("source")),
+                          key=lambda c:c.get("date") or "",reverse=True)
+    if ad and recent_reports:
+        case=recent_reports[0]
+        signals={"programmatic_pressure":"called out softer programmatic volume",
+                 "advertising_pressure":"reported softer advertising revenue",
+                 "advertising_growth":"reported growth in advertising revenue"}
+        signal=signals.get(case["business_signal"])
+        if signal:
+            period=case.get("period") or "recent"
+            if features.get("daily_games") and features.get("membership"):
+                app_context=f"With {app}'s daily games and membership offering, I wonder if there's room to increase what the free audience generates from ads without taking value away from members."
+            elif features.get("editorial_video"):
+                app_context=f"With {app}'s editorial and video content, I wonder if there's room to improve yield from eligible in-app ads without interrupting readers."
+            else:
+                app_context=f"For {app}, I'd be interested in where additional demand could improve yield from existing ad inventory."
+            options.append(_option("Publisher earnings context + app ad monetization",97,
+              f"The issuer's {period} report {signal} at the company level. It does not establish this app's revenue or current mediation. The app has advertising evidence; the proposed next step is incremental demand, not a diagnosed app problem.",
+              f"I noticed your {period} update {signal}. {app_context} TapMind brings direct advertiser demand alongside programmatic demand. Would you be open to a quick 15-minute call to compare where we could add value?",
+              case["source"],extra=(base,ag) if modeled_ads or provider_ads else (base,)))
     ranked=sorted(options,key=lambda o:o["score"],reverse=True)
     distinct=[]
     for item in ranked:

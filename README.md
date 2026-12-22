@@ -50,3 +50,15 @@ match alone is insufficient; inaccessible or mismatched pages are shown in
 **Article checks**. Article text is processed transiently and is not saved to
 the library or shown in full. Citations retain scope and dates when available.
 Old partner results are historical, not a current problem or performance promise.
+
+
+### Business reports and company context
+
+An additional bounded search lane looks for recent earnings releases, quarterly
+results and regulatory filings of the verified publisher. The engine checks the
+issuer name, report period and source, then reads up to three selected documents
+within the existing five-call research budget. A search-only result cannot drive
+a claim. Verified report context is scoped to the issuer, not the individual app,
+and may strengthen the ad-monetization opener alongside store and AppGoblin
+evidence. Older reports and unmatched companies do not get promoted. No bulk
+collection, account upgrades, or paid fallback is enabled.
