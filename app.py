@@ -71,7 +71,7 @@ with analysis_tab:
                 st.caption("AppGoblin did not return a complete report. " + "; ".join(report.get("errors",[])))
             summaries=report.get("summaries",{})
             for name,value in summaries.get("summary",{}).get("metrics",{}).items():
-                st.write(f"{name}: {value:,.0f}")
+                st.write(f"{name}: {value:,.2f}" if name=="Store average rating" else f"{name}: {value:,.0f}")
             sdk=summaries.get("sdk_scan",{})
             for category,companies in sdk.get("detections",{}).items():
                 st.write(f"SDK detection ({category}): " + ", ".join(companies))
@@ -125,19 +125,26 @@ with analysis_tab:
             rec=r["recommendation"]
             st.subheader(rec["angle"])
             st.write(rec["why"])
+            st.caption(f"Strongest matched angle: {rec.get('score',0)} research points (heuristic, not a performance forecast).")
             for j,source in enumerate(rec.get("sources") or [rec["source"]],1):
                 st.link_button(f"Evidence behind this opener {j}",source)
             if rec.get("alternatives"):
                 with st.expander("Other angles considered"):
                     for option in rec["alternatives"]:
-                        st.write(f"{option['angle']}: {option['why']}")
+                        st.write(f"{option['angle']} ({option.get('score',0)} research points): {option['why']}")
                         st.link_button("Source for "+option["angle"],option["source"])
             st.caption("Exact ad placements are named only when a source documents them. Store ad disclosures do not prove a specific placement.")
             if r.get("contact_context_source"):
                 st.link_button("Source you supplied for the contact context",r["contact_context_source"])
             if r.get("contact_context_missing_source"):
                 st.caption("The contact sentence was left out because its public source link was missing.")
-            st.text_area("Draft only", r["pitch"],height=180)
+            short=rec.get("linkedin_opener") or r["pitch"]
+            if r.get("contact_context_source"):
+                prefix=r["pitch"].split("\n\n",1)[0]
+                short=prefix+"\n\n"+short
+            st.text_area("LinkedIn opener (draft only)",short,height=120)
+            with st.expander("Longer outreach draft"):
+                st.text_area("Detailed draft",r["pitch"],height=180)
         st.caption(f"{r['searches']} research calls · {r['elapsed_sec']} s")
         if r["identity"]:
             cat=catalog_matches(r["identity"]["app"],r["identity"]["publisher"])

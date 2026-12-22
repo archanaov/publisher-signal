@@ -17,10 +17,13 @@ ROUTES = {
     "charts": "/ranks",
 }
 METRIC_FIELDS = {
+    "installs": "Store historical installs",
+    "rating_count": "Store rating count",
     "monthly_active_users": "Estimated monthly active users",
     "mau": "Estimated monthly active users",
     "monthly_installs": "Estimated monthly installs",
     "installs_weekly": "Estimated weekly installs",
+    "weekly_installs": "Estimated weekly installs",
     "installs_monthly": "Estimated monthly installs",
     "weekly_active_users": "Estimated weekly active users",
     "monthly_ad_revenue": "Estimated monthly ad revenue (USD)",
@@ -78,6 +81,11 @@ def extract_summary(obj,label):
                     v=item.get(key)
                     if type(v) in {int,float} and 0<=v<10**13:
                         row[key.replace("_"," ").title()]=v
+                for key in ("average_rating","rating"):
+                    v=item.get(key)
+                    if type(v) in {int,float} and 0<v<=5:
+                        row["Average Rating"]=v
+                        break
                 if len(row)>1: rows.append(row)
         return {"recognized":bool(rows),"weeks":sorted(rows,key=lambda v:v["Week beginning"],reverse=True)[:10]}
     if label=="charts":
@@ -103,6 +111,10 @@ def extract_summary(obj,label):
                 value=item.get(key)
                 if type(value) in {int,float} and 0 <= value < 10**13:
                     gathered[desc]=value
+            for key in ("average_rating","rating"):
+                value=item.get(key)
+                if type(value) in {int,float} and 0<value<=5:
+                    gathered["Store average rating"]=value
         return {"recognized":bool(gathered),"metrics":gathered,
                 "app_name":next((item[key].strip()[:150] for item in nested for key in ("app_name","name","title")
                                  if isinstance(item.get(key),str) and item[key].strip()),None),

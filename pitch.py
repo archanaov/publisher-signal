@@ -74,7 +74,8 @@ def trend_snapshot(weeks, today=None):
         baseline=sum(nums[4:])
         return (sum(nums[:4])/baseline-1) if baseline>0 else None
     return {"installs":change("Weekly Installs"),"actives":change("Weekly Active Users"),
-            "ad_rev":change("Weekly Ad Revenue"),"through":(days[0]+timedelta(days=6)).isoformat()}
+            "ad_rev":change("Weekly Ad Revenue"),"iap_rev":change("Weekly Iap Revenue"),
+            "rating":change("Average Rating"),"through":(days[0]+timedelta(days=6)).isoformat()}
 
 def _option(angle, score, why, opener, source, level="evidence_based", extra=()):
     sources = list(dict.fromkeys(u for u in (source,*extra) if u))
@@ -144,6 +145,47 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
         options.append(_option("Monetize recent install growth",69,
           f"AppGoblin modeled installs up {tr['installs']:.0%} in four complete weeks versus the previous four. This is a growth clue, not measured payback or country traffic.",
           f"AppGoblin’s recent install trend for {app} caught my eye. If you’re monetizing those users through ads, would it be useful to compare what each existing ad request earns in the markets you’re growing in? TapMind brings regional advertiser demand alongside programmatic bids, without needing more ad slots. Open to 15 minutes?",ag,extra=(base,)))
+    # Compare business economics, rather than treating all detected SDKs as live.
+    ad_usd=metrics.get("Estimated monthly ad revenue (USD)")
+    iap_usd=metrics.get("Estimated monthly IAP revenue (USD)")
+    revenue_share=(ad_usd/(ad_usd+iap_usd) if type(ad_usd) in (int,float)
+                   and type(iap_usd) in (int,float) and ad_usd>=0 and iap_usd>=0
+                   and ad_usd+iap_usd>0 else None)
+    weekly=metrics.get("Estimated weekly installs")
+    monthly=metrics.get("Estimated monthly installs")
+    ongoing=(type(weekly) in (int,float) and type(monthly) in (int,float)
+             and weekly>0 and monthly>0 and .6<=weekly/(monthly/4)<=1.5)
+    # A monthly and weekly snapshot can corroborate ongoing acquisition, not growth.
+    growth_flat=tr and tr["installs"] is not None and -.20<=tr["installs"]<=.15
+    if ad and revenue_share is not None and revenue_share>=.55 and iap_usd>0 and (ongoing or growth_flat):
+        options.append(_option("Improve yield per player while protecting purchases",84,
+            f"AppGoblin models ads as {revenue_share:.0%} of combined monthly ad and IAP revenue. "+
+            ("Complete-week installs are broadly stable. " if growth_flat else
+             "Weekly and monthly install estimates show continuing acquisition; they do not establish a growth rate. ")+
+            "The hybrid model supports a yield-per-player conversation rather than adding ads. Actual revenue split and live formats require confirmation.",
+            f"With {app} continuing to attract players and earning from both ads and purchases, I'd love to explore getting more ad revenue per player without compromising purchase conversion. TapMind brings additional direct and programmatic demand. Open to 15 minutes?",
+            ag,extra=(base,)))
+    if ad and tr and tr["actives"] is not None and tr["ad_rev"] is not None:
+        a,r=tr["actives"],tr["ad_rev"]
+        if a>-.95 and a>=-.10 and r<0 and (1+r)/(1+a)-1<=-.20:
+            if not (a>=.12 and r-a<=-.15):
+                options.append(_option("Improve modeled ad yield per active user",85,
+                    f"Over four complete weeks through {tr['through']}, modeled ad revenue per weekly-active-user proxy fell {1-(1+r)/(1+a):.0%}. Active-user change {a:+.0%}; modeled ad revenue change {r:+.0%}. This is not measured ARPDAU or proof of a fill issue.",
+                    f"AppGoblin suggests {app}'s engagement is holding up better than ad revenue. Is that consistent with your numbers? TapMind could add advertiser demand to improve yield per player without more ads. Open to a quick call?",ag,extra=(base,)))
+    detected_count=summaries.get("sdk_scan",{}).get("ad_vendor_count")
+    review_flags=identity.get("review_keywords",[])
+    rating_decline=bool(tr and tr["rating"] is not None and tr["rating"]<=-.05)
+    if ad and type(detected_count) is int and detected_count>=8 and (review_flags or rating_decline):
+        options.append(_option("Lightweight demand with performance protection",83,
+          f"AppGoblin detects {detected_count} distinct ad vendors. "+
+          (f"Listing review text mentions {', '.join(review_flags)}. " if review_flags else "")+
+          ("Average rating was lower across the recent four complete weeks. " if rating_decline else "")+
+          "Neither SDK presence nor ratings/review text identifies a performance cause or live stack.",
+          f"With {app}'s broad ad-tech footprint, I'd prioritize incremental yield while keeping integration overhead low. TapMind's lightweight custom adapter can add direct and programmatic demand. Open to comparing net yield and load time?",ag,extra=(base,)))
+    if ad and revenue_share is not None and revenue_share>=.85 and not paid and iap_usd==0:
+        options.append(_option("Ad-led revenue efficiency",73,
+            f"AppGoblin models {revenue_share:.0%} of combined ad and IAP revenue from ads. This is not verified publisher revenue; subscriptions and other income may be unknown.",
+            f"Given {app}'s apparently ad-led model, I'd love to explore how TapMind's advertiser and programmatic demand could improve fill and revenue per active user without adding placements. Open to a quick chat?",ag,extra=(base,)))
     payback=next((c for c in evidence if not c.get("context_only") and c.get("acquisition")
                   and (c.get("exact_app") or clean(c.get("scope",""))==clean(app))
                   and re.search(r"payback|recoup|paid back|\broas\b", c.get("_text",""),re.I)),None)
@@ -251,7 +293,11 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
                 app_context=f"With {app}'s editorial and video content, I wonder if there's room to improve yield from eligible in-app ads without interrupting readers."
             else:
                 app_context=f"For {app}, I'd be interested in where additional demand could improve yield from existing ad inventory."
-            options.append(_option("Publisher earnings context + app ad monetization",97,
+            report_score={"programmatic_pressure":94,"advertising_pressure":93,
+                         "advertising_growth":88,"advertising_priority":77}.get(case["business_signal"],82)
+            if case.get("exact_app"):report_score+=4
+            if features.get("daily_games") and features.get("membership"):report_score+=2
+            options.append(_option("Publisher earnings context + app ad monetization",report_score,
               f"The issuer ({case.get('scope','publisher')}) {period} report {signal} at the company level. It does not establish this app's revenue or current mediation. The app has advertising evidence; the proposed next step is incremental demand, not a diagnosed app problem.",
               f"I noticed {'your parent company’s' if case.get('ownership_source') else 'your'} {period} update {signal}. {app_context} TapMind brings direct advertiser demand alongside programmatic demand. Would you be open to a quick 15-minute call to compare where we could add value?",
               case["source"],extra=tuple(x for x in (base,ag if modeled_ads or provider_ads else None,case.get("ownership_source")) if x)))
@@ -272,6 +318,7 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
         if item["angle"] not in {prior["angle"] for prior in distinct}:
             distinct.append(item)
     winner=distinct[0].copy()
+    winner["linkedin_opener"]=linkedin_opener(winner,app)
     # Recipient focus is supplied by the operator. It changes the metric or ask, never facts about the person.
     focus={
         "Product / engineering":"I’d also check load time and stability before suggesting any change.",
@@ -282,5 +329,69 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
         first,sep,last=winner["opener"].rpartition(". ")
         if sep and last.endswith("?"):
             winner["opener"]=f"{first}. {focus} {last}"
-    winner["alternatives"]=[{"angle":o["angle"],"why":o["why"],"source":o["source"]} for o in distinct[1:4]]
+    winner["alternatives"]=[{"angle":o["angle"],"why":o["why"],"source":o["source"],"score":o["score"]} for o in distinct[1:]]
     return winner
+
+
+def linkedin_opener(option, app):
+    """Keep the decisive signal, TapMind value and one meeting ask; no blind truncation."""
+    angle=option["angle"]
+    original=option["opener"]
+    cta="Open to a quick 15-minute call?"
+    compact={
+        "Improve yield per player while protecting purchases":
+            f"With {app} continuing to attract players, I see an opportunity to grow ad yield per player while protecting in-app purchases. TapMind brings additional direct and programmatic demand. {cta}",
+        "Earn more from growing usage":
+            f"AppGoblin suggests {app}'s usage is growing faster than ad revenue. Is that in line with your numbers? TapMind could bring more demand to improve yield per player. {cta}",
+        "Monetize recent install growth":
+            f"AppGoblin's recent install growth for {app} caught my eye. TapMind could help turn that growth into more ad revenue per player through extra demand, without increasing ad frequency. {cta}",
+        "AdMob waterfall fit":
+            f"If AdMob is still the setup for {app}, TapMind could add regional direct and programmatic demand through a lightweight adapter. Would you be open to comparing yield?",
+        "Protect purchases while improving ad yield":
+            f"Given {app}'s mix of ads and purchases, I'd love to explore how TapMind could grow yield from free players without affecting purchase conversion. {cta}",
+        "Finance advertiser demand":
+            f"For {app}'s finance-focused audience, TapMind could bring additional demand from banks, brokerages and asset managers alongside programmatic demand. {cta}",
+        "Improve existing ad yield":
+            f"I noticed {app} monetizes through ads. I'd love to explore which format or market could earn more through TapMind's direct and programmatic demand. {cta}",
+        "Additional demand and lightweight integration":
+            f"With {app}'s ad-tech footprint, I'd love to explore additional direct and programmatic demand through TapMind's lightweight integration. {cta}",
+        "Monetize free engagement while protecting membership":
+            f"I noticed {app} combines daily games with membership. TapMind could help improve ad yield from the free audience without reducing membership value. {cta}",
+        "Monetize original content engagement":
+            f"I noticed {app} combines editorial content and video. TapMind could help improve yield from eligible in-app ads without interrupting readers. {cta}",
+        "Grow free-player ad yield while protecting game purchases":
+            f"Given {app}'s immersive gameplay, I'd love to explore how TapMind could grow free-player ad yield without disrupting the game experience. {cta}",
+        "Improve modeled ad yield":
+            f"AppGoblin suggests {app} may already earn from ads. If so, I'd love to explore where TapMind's direct and programmatic demand could improve yield. {cta}",
+        "Qualify ad monetization":
+            f"Is in-app ad monetization part of {app}'s current strategy? If so, I'd love to explore whether TapMind could bring additional demand. {cta}",
+    }
+    if angle in compact:
+        return compact[angle]
+    first=original.split(". ",1)[0].rstrip(".")
+    if angle=="Mature game lifecycle + ad monetization":
+        return f"{first}. TapMind could help grow free-player ad yield without disrupting gameplay or purchases. {cta}"
+    if angle=="Publisher earnings context + app ad monetization":
+        return f"{first}. I'd love to explore how TapMind's additional demand could improve ad yield for {app}. {cta}"
+    if angle=="Yield on a documented placement":
+        return f"{first}. TapMind could help that placement earn more without increasing ad frequency. {cta}"
+    if angle=="Regional demand where the app has charted":
+        return f"{first}. If that market remains a priority, TapMind could add regional direct and programmatic demand. {cta}"
+    if angle=="Recent monetization development":
+        return f"{first}. I'd love to explore how TapMind could improve yield on eligible in-app placements. {cta}"
+    if angle=="Regional yield":
+        # Retain the historical timing, named market and format from the evidence.
+        lead=original.split(DEMAND,1)[0].strip()
+        return f"{lead} TapMind brings additional demand. {cta}"
+    if angle in {"Improve auction yield","Acquisition payback","Returning-player payback","Improve acquisition payback without more ads"}:
+        value="TapMind could bring additional direct and programmatic demand to improve ad yield."
+        if angle in {"Acquisition payback","Returning-player payback","Improve acquisition payback without more ads"}:
+            value="TapMind could help existing ad impressions recover more acquisition cost."
+        return f"{first}. {value} {cta}"
+    # Source-specific leading clauses remain unchanged so issuer, period, scope
+    # and historical context are preserved. Remove only redundant boilerplate.
+    original=original.replace(DEMAND+" ", "TapMind brings additional demand. ")
+    original=original.replace("Would you be open to a quick 15-minute call to compare where we could add value?",cta)
+    original=original.replace("Would you be open to a quick conversation?",cta)
+    original=original.replace("Would you be open to a quick 15-minute call to compare what that could look like?",cta)
+    return original

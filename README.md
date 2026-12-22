@@ -82,3 +82,6 @@ game lifecycle statements, treats acquisition/marketing costs as different
 from ad revenue, and rejects similarly named sequels. An immersive game may
 prefer free-player ad yield over a generic SDK opener. The coverage display
 shows which kinds of evidence were verified and which remain unverified.
+
+### LinkedIn opener ranking
+For each exact app ID, available AppGoblin metrics are assessed alongside independently researched case studies, issuer reports, industry news and store signals. The strongest substantiated angle becomes a short LinkedIn draft; the other scored angles and supporting sources remain available. Continuing installs, modeled ad/IAP share, complete-week change in revenue vs active users, chart history and SDK detections are distinct signals, not proof of live mediation, publisher revenue or causality. A longer draft is also available. No extra provider routes were added.
