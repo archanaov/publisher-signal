@@ -154,7 +154,7 @@ def select_article_urls(evidence, catalog):
                      row.get("exact_app", False), row.get("monetization", False), bool(row.get("date"))), reverse=True)
     # Reserve one of the three reads for the strongest issuer report, when available.
     reports=sorted((r for r in ordered if r.get("business_report")),
-                   key=lambda r:(r.get("date") or "", "sec.gov/Archives/" in r["source"],
+                   key=lambda r:(r.get("preview_relevant",False),r.get("date") or "", "sec.gov/Archives/" in r["source"],
                                  bool(re.search(r"reports|results|earnings",r["title"],re.I))),reverse=True)
     all_urls = [r["source"] for r in reports[:1]] + list(catalog[:1]) + [r["source"] for r in ordered if not r.get("business_report")] + [r["source"] for r in reports[1:]] + list(catalog[1:])
     selected, seen = [], set()
@@ -187,7 +187,7 @@ def source_rows(result, article=False):
             excerpts = [excerpts]
         body = "\n".join(x for x in excerpts if isinstance(x,str))[:14000]
         if isinstance(full,str) and (article or not body):
-            body = full[:26000]
+            body = (full[:3000] + "\n" + body + "\n" + full[3000:16000])[:26000] if article and body else full[:26000]
         title=row.get("title") or parsed.hostname
         output.append({"url":url, "title":str(title)[:200],
                        "date":row.get("publish_date"), "_text":body,
@@ -218,6 +218,7 @@ def store_signals(text):
     features={
         "daily_games":bool(re.search(r"\bdaily\b.{0,50}\b(?:games?|puzzles?|crosswords?)\b|\b(?:games?|puzzles?|crosswords?)\b.{0,50}\bdaily\b",main,re.I)),
         "membership":bool(re.search(r"\b(?:membership|members.only|VIP members|subscription|paid members)\b",main,re.I)),
+        "immersive_game":bool(re.search(r"\bMMORPG\b|open[- ]world.{0,30}\b(?:game|RPG)\b|\b(?:multiplayer role.playing|immersive RPG)\b",main,re.I)),
         "editorial_video":bool(re.search(r"\b(?:newsroom|journalism|editorial content|news articles?|news & magazines|celebrity news|breaking(?: [a-z]+){0,3} news)\b",main,re.I) and re.search(r"\b(?:videos?|video content)\b",main,re.I)),
     }
     return {"iap_disclosed":bool(re.search(r"in[- ]app purchases",text,re.I)),
@@ -286,7 +287,7 @@ class Desk:
         ident=normalize(value)
         started=time.monotonic()
         out={"input":ident,"identity":None,"evidence":[],"appgoblin":None,"status":"identity_unverified","errors":[],"searches":0,
-             "article_check":{"attempted":0,"read":0,"matched":0},"article_results":[]}
+             "article_check":{"attempted":0,"read":0,"matched":0},"article_results":[],"research_lanes":[]}
         client=self.client_factory()
         is_id=bool(PACKAGE.fullmatch(ident) or APP_ID.fullmatch(ident))
         # Independent provider lane: don't lose app-level evidence when the store/search fails.
@@ -296,7 +297,7 @@ class Desk:
             out["searches"]+=1
             identity=source_rows(client.search("Find the exact official Google Play or Apple App Store publisher listing. Include the exact app listing's ad disclosure, app name, developer, description, daily games/content, membership or subscription, video and existing ad placements if explicitly documented. Use only public product and company evidence, not individuals.",[f"{ident} app official store",f"site:play.google.com {ident} official listing"]))
             out["identity"]=exact_listing(identity,ident)
-            if (not out["identity"] or not out["identity"]["ads_disclosed"] or not any(out["identity"].get("product_features",{}).values())) and PACKAGE.fullmatch(ident) and hasattr(client,"fetch"):
+            if (not out["identity"] or not out["identity"]["ads_disclosed"] or not out["identity"].get("iap_disclosed") or not any(out["identity"].get("product_features",{}).values())) and PACKAGE.fullmatch(ident) and hasattr(client,"fetch"):
                 out["searches"]+=1
                 exact=f"https://play.google.com/store/apps/details?id={ident}"
                 try:
@@ -325,6 +326,13 @@ class Desk:
             else:
                 lookup_name=name
             def discover(objective, queries):
+                # Record actual search attempts, not guarantees of coverage.
+                o=objective.lower()
+                lane=("Issuer/interim reports" if "quarterly earnings" in o or "interim results" in o or "legal parent's" in o else
+                      "Parent ownership and partner/news" if "parent-company evidence" in o else
+                      "Second-pass partner/news/reports" if "different original partner" in o else
+                      "Partner cases and recent product news")
+                if lane not in out["research_lanes"]:out["research_lanes"].append(lane)
                 try:
                     out["searches"]+=1
                     return source_rows(client.search(objective, list(dict.fromkeys(queries))))
@@ -353,7 +361,7 @@ class Desk:
                     key=article_key(row["url"])
                     if out["identity"] and key:
                         parent=out.get("parent_company") or {}
-                        report=report_row(row,parent.get("name") or name,sites if not parent else (),verified=verified,expected_cik=parent.get("cik")) or report_row(row,name,sites,verified=verified)
+                        report=report_row(row,parent.get("name") or name,sites if not parent else (),verified=verified,expected_cik=parent.get("cik"),app_name=(out["identity"] or {}).get("app")) or report_row(row,name,sites,verified=verified,app_name=(out["identity"] or {}).get("app"))
                         if report:
                             if parent and report.get("scope")!=name:
                                 report["ownership_source"]=parent["source"]
@@ -435,8 +443,8 @@ class Desk:
                         break
             collect(hits)
             if out["identity"] and out["searches"] < RESEARCH_CALLS-1:
-                report_hits=discover("Find official quarterly earnings results, shareholder updates, investor-relations reports or SEC 10-Q filings of this exact publisher. Prefer recent documents that describe advertising revenue, demand, programmatic volume, or new ad-supported products. Keep results specifically tied to the legal issuer; also seek ad monetization case studies if no report exists.",
-                    report_queries(name,brand)+[f'"{brand}" fill rate bidding case study'])
+                report_hits=discover("Find official quarterly earnings results, shareholder updates, investor-relations reports or SEC 10-Q filings of this exact publisher. Prefer recent documents describing advertising revenue, demand, programmatic volume, new ad-supported products, or the exact game's sustained operating performance and lifecycle. Include international stock exchange interim reports (HKEX, SGX, ASX). Keep results specifically tied to the legal issuer; also seek ad monetization case studies if no report exists.",
+                    report_queries(name,brand))
                 # Put matched report leads first; retain case study leads within budget.
                 old_evidence=out["evidence"]
                 out["evidence"]=[]
@@ -449,7 +457,22 @@ class Desk:
                         out["evidence"].append(row);seen.add(row["source"])
                 reports=[x for x in out["evidence"] if x.get("business_report")]
                 ordinary=[x for x in out["evidence"] if not x.get("business_report")]
-                out["evidence"]=(sorted(reports,key=lambda r:r.get("date") or "",reverse=True)[:3]+ordinary)[:8]
+                out["evidence"]=(sorted(reports,key=lambda r:(r.get("preview_relevant",False),r.get("date") or ""),reverse=True)[:3]+ordinary)[:8]
+            # Keep report formats separate from generic ad-tech searching. A
+            # broad mixed query can rank articles above non-US exchange reports.
+            # Prefer a parent lookup first when the store lists an explicit
+            # operating-company legal suffix; otherwise run the interim lane.
+            legal_suffix=bool(re.search(r"\b(?:AB|SA|S\.A\.|GmbH|Ltd\.?|Limited|LLC|B\.V\.|AG|Pte\.? Ltd\.?)$",name,re.I))
+            if (out["identity"] and hasattr(client,"fetch_articles") and not legal_suffix
+                    and not any(x.get("business_report") and x.get("preview_relevant") for x in out["evidence"])
+                    and out["searches"]<DEEP_RESEARCH_CALLS-2 and not getattr(client,"rate_limited",False)):
+                year=date.today().year
+                interim_hits=discover("Find the issuer's latest interim results or half-year report and exact app business review. Prefer direct HKEX PDF or investor relations links. Find statements about long-term app operations rather than advertising costs.",
+                    [f'"{name}" {year} interim results site:hkexnews.hk',
+                     f'"{name}" "{brand}" {year} interim report',
+                     f'"{name}" "{year} interim report" long-term operational performance {brand}'])
+                # Previews serve only as candidates, even with a precise source title.
+                collect(interim_hits)
             # If the listed legal publisher has no relevant report, investigate a
             # possible parent from an exact official ownership exhibit, and search
             # partner archives/news separately. A search preview never verifies ownership.
@@ -496,7 +519,7 @@ class Desk:
                     try:
                         out["searches"]+=1
                         response=client.fetch_articles(article_urls,
-                          "Read the actual source, including recent verified product or ad-format announcements, or the relevant section of an earnings release or PDF. Extract title, reporting period/date, correct issuer, named publisher/app, and the exact commercial evidence (advertising revenue direction, premium or open programmatic volume, demand, ad formats, or historical case-study outcome). Preserve the relevant main-text sentences, not navigation or search snippets. Distinguish issuer-wide results from app-level results. Do not infer current app performance.")
+                          f"Read the actual source for listed publisher {name} and exact target app {app} (base title {brand}); distinguish similarly named sequels and other portfolio titles. Extract the specific sentence naming the target app and its operating performance in a business review, or ad monetization evidence. Include the issuer's heading and period. Read recent verified product or ad-format announcements, or the relevant section of an earnings release or PDF. Extract title, reporting period/date, correct issuer, named publisher/app, and the exact commercial evidence (advertising revenue direction, premium or open programmatic volume, demand, ad formats, or historical case-study outcome). Preserve the relevant main-text sentences, not navigation or search snippets. Distinguish issuer-wide results from app-level results. If an interim report explicitly describes the exact game’s sustained long-term operations, preserve that sentence and reporting period; never confuse a sequel with the original. Do not infer current app performance.")
                         allowed={article_key(url) for url in article_urls}
                         seen=set()
                         for row in source_rows(response,article=True):
@@ -520,14 +543,15 @@ class Desk:
                     existing=out["evidence"];out["evidence"]=[]
                     collect(discover("Find a different original partner case study, official publisher ad monetization announcement, or recent shareholder letter with explicit advertising results. Exclude generic acquisition and previously read sources.",
                          [f'"{brand}" advertising revenue fill rate case study',f'"{name}" ad monetization site:admob.google.com',
-                          f'"{name}" quarterly shareholder letter advertising results',f'"{brand}" publisher ad-supported programmatic recent news']))
+                          f'"{name}" quarterly shareholder letter advertising results',f'"{brand}" publisher ad-supported programmatic recent news',
+                          f'"{name}" "{brand}" interim report long term game operations site:hkexnews.hk']))
                     new_preview=out["evidence"];out["evidence"]=existing
                     tried={article_key(x) for x in article_urls}
                     retry=[u for u in select_article_urls(new_preview,[]) if article_key(u) not in tried][:2]
                     if retry and not getattr(client,"rate_limited",False):
                         try:
                             out["searches"]+=1
-                            response=client.fetch_articles(retry,"Read the precise source for verified publisher/app advertising outcome, report date and actual statements, or recent ad monetization launch.")
+                            response=client.fetch_articles(retry,f"Read the precise source for {name} and exact app {app} ({brand}), not a sequel. Retrieve the issuer's title, date, period and exact relevant section on ad outcomes, recent ad monetization launch or the original app's long-term lifecycle and performance.")
                             allowed={article_key(u) for u in retry}
                             reread=[r for r in source_rows(response,article=True) if article_key(r["url"]) in allowed and len(r["_text"].strip())>=100]
                             collect(reread,verified=True)
@@ -570,6 +594,15 @@ class Desk:
                     out["pitch"]=(out["recommendation"] or {}).get("opener")
             for item in out["evidence"]:
                 item.pop("_text",None)
+            out["coverage"]={
+                "Store identity":"Verified" if out.get("identity") else "Not verified",
+                "AppGoblin":"Available (modeled)" if (out.get("appgoblin") or {}).get("summaries") else "Not available",
+                "Parent ownership":"Verified" if out.get("parent_company") else "Not established / not needed for confirmed issuer",
+                "Financial/business report":"Verified source read" if any(x.get("business_signal") and not x.get("context_only") for x in out["evidence"]) else "No usable report verified",
+                "Partner monetization case":"Verified source read" if any(x.get("monetization") and not x.get("context_only") for x in out["evidence"]) else "No usable case verified",
+                "Recent ad-monetization news":"Verified source read" if any(x.get("news_signal") and not x.get("context_only") for x in out["evidence"]) else "No usable news verified",
+            }
+            if getattr(client,"rate_limited",False):out["coverage"]["Search availability"]="Rate limited; results may be partial"
             out["elapsed_sec"]=round(time.monotonic()-started,2)
         return out
 

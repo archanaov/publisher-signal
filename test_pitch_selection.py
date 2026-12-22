@@ -32,7 +32,8 @@ class Selection(unittest.TestCase):
     def test_sdk_conditional_only(self):
         self.ag["summaries"].pop("weekly_global_estimates")
         result=ranked_suggest(self.app,[],self.ag)
-        self.assertIn("If AdMob is still",result["opener"])
+        self.assertNotIn("AdMob",result["opener"])
+        self.assertTrue(any(o["angle"]=="AdMob waterfall fit" for o in result["alternatives"]))
         self.assertNotIn("India",result["opener"])
     def test_performance_count_only_from_exact_listing_review_section(self):
         v=store_signals("Marketing says fewer crashes.\nDownload size: 29 MB\n## Ratings and reviews\nOne review: lag.\n## Developer")

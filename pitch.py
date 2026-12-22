@@ -152,7 +152,7 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
               "An acquisition case for this app measures payback or ROAS. AppGoblin separately detected AdMob mediation code. Neither proves live mediation, higher eCPMs or incremental yield.",
               f"I read the case study on acquisition payback for {app}. If AdMob is still your mediation setup, TapMind could bring regional demand through an extra waterfall partner, so you can see whether existing ads can recover more of the acquisition cost without increasing ad frequency. Open to 15 minutes to compare the economics?",payback["source"],extra=(ag,base)))
     if ad and admob:
-        options.append(_option("AdMob waterfall fit",66,
+        options.append(_option("AdMob waterfall fit",56,
           "AppGoblin detected AdMob mediation code. It does not establish live use, format, or whether a waterfall partner is needed.",
           f"If AdMob is still the live setup for {app}, is there an existing placement where an extra waterfall partner could bring bids you don’t already get? TapMind can bring Asian agency and brand budgets alongside programmatic demand using a lightweight custom adapter. Open to 15 minutes to compare net revenue per request and load time?",ag,extra=(base,)))
     regional={"India","Indonesia","Vietnam","Thailand","Philippines","Malaysia"}
@@ -169,6 +169,11 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
           f"I noticed {app} has charted in {market}.{context} If {market} is still a priority for in-app ads, TapMind could bring demand from regional agencies and brands alongside programmatic bids. Open to 15 minutes to compare where we can add bids you don’t already see?",ag,
           extra=(base,corroboration["source"]) if corroboration else (base,)))
     features=identity.get("product_features",{})
+    if ad and features.get("immersive_game"):
+        options.append(_option("Grow free-player ad yield while protecting game purchases",87,
+          "The exact app is an immersive open-world/MMORPG title. "+("Store or modeled evidence indicates a hybrid model. " if paid or may_hybrid else "The purchase model is unconfirmed. ")+"The ad placement and live mediation need confirmation.",
+          f"I noticed {app} is built around an immersive game experience. I'd love to explore how TapMind's direct and programmatic demand could improve ad yield from free players without interrupting gameplay"+(" or affecting in-game purchases" if paid or may_hybrid else "")+". Would you be open to a quick chat?",
+          base,extra=(ag,) if modeled_ads or provider_ads else ()))
     if ad and features.get("daily_games") and features.get("membership"):
         options.append(_option("Monetize free engagement while protecting membership",92,
           "The exact app listing describes recurring games/puzzles and a membership or members-only offering. Ad placement and free/paid inventory split need confirmation.",
@@ -184,8 +189,14 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
           "The store discloses ads and in-app purchases." if paid and store_ads else "Purchase features are disclosed or modeled, and AppGoblin indicates advertising; actual ad and purchase revenue mix is unverified.",
           f"For {app}, I’d look at whether ads for free users can earn more without changing what paying users get. TapMind can bring additional advertiser demand alongside programmatic bids. Open to 15 minutes to compare where that might help without adding more ads?",base,extra=(ag,) if may_hybrid and not paid else ()))
     if store_ads:
-        options.append(_option("Qualify first",10,"The store discloses ads, but the research did not verify a market, ad format or relevant monetization result.",
-            f"Which ad format in {app} would you most like to get more revenue from without showing users more ads?",base,"qualification"))
+        if sdk_names:
+            options.append(_option("Improve existing ad yield",57,
+              "The store confirms advertising and AppGoblin detects ad-related SDK code; neither proves active mediation, current fill or a specific placement.",
+              f"I noticed {app} monetizes through ads. I'd love to understand which existing formats or markets have the most room to improve yield, and whether TapMind's direct and programmatic demand could help without increasing ad frequency. Would you be open to a quick conversation?",
+              base,extra=(ag,)))
+        else:
+            options.append(_option("Qualify first",10,"The store discloses ads, but the research did not verify a market, ad format or relevant monetization result.",
+                f"Which ad format in {app} would you most like to get more revenue from without showing users more ads?",base,"qualification"))
     if ad and finance:
         options.append(_option("Finance advertiser demand",78,
           ("The store discloses ads." if store_ads else "AppGoblin indicates advertising; actual ad serving is unconfirmed.")+
@@ -193,7 +204,7 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
           f"I noticed {app} focuses on finance and investment. If you're looking to improve yield on the ads your free users already see, TapMind brings demand from banks, brokerages, asset managers and other advertiser categories alongside programmatic demand. Would you be open to a quick 15-minute call to compare where that could add value without increasing ad frequency?",
           base,extra=(ag,) if modeled_ads else ()))
     if ad and sdk_names:
-        options.append(_option("Additional demand and lightweight integration",64,
+        options.append(_option("Additional demand and lightweight integration",54,
           "AppGoblin detected ad-related SDK code. This is not proof of active mediation, multiple live integrations, or a performance issue.",
           f"For {app}, would it be useful to compare whether TapMind's lightweight integration and additional direct and programmatic demand could improve yield on your existing ad inventory without adding ad frequency or unnecessary SDK overhead? Open to 15 minutes?",
           ag,extra=(base,)))
@@ -224,6 +235,12 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
                  "advertising_growth":"reported growth in advertising revenue",
                  "advertising_priority":"highlighted continued strength in advertising"}
         signal=signals.get(case["business_signal"])
+        if case.get("business_signal")=="mature_game_lifecycle":
+            period=case.get("period","recent")
+            options.append(_option("Mature game lifecycle + ad monetization",98,
+              f"The issuer's {period} report specifically describes the original game’s long-term operations. This is business context, not a reported increase in ad revenue or a confirmed live mediation stack.",
+              f"I noticed in your {period} update that {app} continues to be a strong long-running title. I'd love to explore how TapMind's additional direct and programmatic demand could improve ad yield from free players without disrupting the experience or affecting in-game purchases. Would you be open to a quick conversation?",
+              case["source"],extra=tuple(x for x in (base,ag if modeled_ads or provider_ads else None,case.get("ownership_source")) if x)))
         if signal and case.get("signal_window"):
             signal+=" for the "+case["signal_window"]
         if signal:

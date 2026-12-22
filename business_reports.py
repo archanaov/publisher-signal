@@ -2,6 +2,7 @@
 import re
 from datetime import date, timedelta
 from urllib.parse import urlsplit
+EXCHANGE_HOSTS={"hkexnews.hk","www.hkexnews.hk","www1.hkexnews.hk","links.sgx.com","www.asx.com.au","asx.com.au"}
 
 def words(value):
     return " ".join(re.findall(r"\w+",str(value).casefold()))
@@ -35,11 +36,19 @@ def report_queries(publisher, app, today=None):
     return [f'"{label}" {year} quarterly earnings shareholder letter advertising revenue programmatic',
             f'"{expanded}" {year} advertising revenue earnings report site:sec.gov',
             f'"{label}" investor relations quarterly results ad revenue',
-            f'"{app}" {year} publisher advertising strategy ad-supported tier programmatic expansion']
+            f'"{app}" {year} publisher advertising strategy ad-supported tier programmatic expansion',
+            f'"{label}" {year} interim report half year results "{app}" site:hkexnews.hk']
 
 def report_period(row, today=None):
     today=today or date.today()
     title=row.get("title","")
+    opening=title+" "+row.get("_text","")[:3000]
+    h=re.search(r"\b(?:six months|half year|half-year) ended (?:30 June|June 30,?)\s+(20\d\d)\b|\bH1\s*(20\d\d)\b|\b(20\d\d)\s+interim report\b",opening,re.I)
+    if h:
+        y=int(next(n for n in h.groups() if n))
+        end=date(y,6,30)
+        if 0<=(today-end).days<=550:return f"H1 {y}",end.isoformat()
+        return None
     # Report date is a period end when actual publication date is missing.
     def quarters(text):
         found=[]
@@ -92,7 +101,7 @@ def issuer_source(row, publisher, official_sites=(), expected_cik=None):
     text=words(row.get("title","")+" "+row.get("_text",""))
     match=any(f" {a} " in f" {text} " for a in aliases)
     if not match:return False
-    if host in ("sec.gov","www.sec.gov") and u.path.casefold().startswith("/archives/edgar/data/"):
+    if host in EXCHANGE_HOSTS or (host in ("sec.gov","www.sec.gov") and u.path.casefold().startswith("/archives/edgar/data/")):
         opening=words(row.get("title","")+" "+row.get("_text","")[:1800])
         return any(f" {a} " in f" {opening} " for a in aliases)
     if any(host==s or host.endswith("."+s) for s in official_sites):
@@ -105,18 +114,34 @@ def issuer_source(row, publisher, official_sites=(), expected_cik=None):
                       any(a.replace(" ","")==re.sub(r"[^a-z0-9]","",label) for label in labels)
                       for a in aliases)
 
-def report_row(row,publisher,official_sites=(),verified=False,today=None,expected_cik=None):
+def report_row(row,publisher,official_sites=(),verified=False,today=None,expected_cik=None,app_name=None):
     if not issuer_source(row,publisher,official_sites,expected_cik):
         return None
     period=report_period(row,today)
     if not period:return None
     title=row.get("title","")
     body=row.get("_text","")
-    if not re.search(r"earnings|report|results|financial|shareholder|10[- ]?q|6[- x]?k|press.?rele|\b20\d{6}\b",title+" "+body[:500],re.I):
+    if not re.search(r"earnings|report|results|financial|shareholder|10[- ]?q|6[- x]?k|press.?rele|\b20\d{6}\b",title+" "+body[:1500],re.I):
         return None
-    # A report must mention substantive ads activity, not just aggregate revenue.
-    if not re.search(r"advertising revenue|programmatic|ad[- ]supported revenue|ad revenue|advertising demand|strength in advertising|advertising\s*\|",body,re.I):
-        return None
+    # A game-specific commercial lifecycle signal is useful even if a
+    # shareholder report does not break out ad revenue. Require an exact
+    # named game (not a sequel/subtitle) in the same passage.
+    lifecycle=False
+    if app_name:
+        app=app_name.split(":")[0].strip()
+        if len(words(app))>=6:
+            # Do not match a prefixed title such as "Game: sequel".
+            pattern=r"(?<!\w)"+re.escape(app)+r"(?!\w)(?=\s*(?:\(|[,.;]|has\b|have\b|was\b|is\b|launched\b))"
+            for sentence in re.split(r"(?<=[.!?。])\s+|\n\s*\n",body):
+                if not re.search(pattern,sentence,re.I):continue
+                if re.search(r"\b(?:based on|adapted from)\b.{0,90}"+re.escape(app)+r"\s*\(",sentence,re.I):continue
+                if re.search(r"long[- ]term (?:operat\w*|performance|stability)|stable (?:long[- ]term|performance|operat\w*)|maintain\w* (?:robust|steady|stable)|long[- ]running (?:game|title)|sustain\w* (?:long[- ]term|operat\w*)",sentence,re.I):
+                    lifecycle=True;break
+    # Ad costs are user acquisition spend, not publisher ad revenue.
+    relevant=bool(lifecycle or re.search(r"advertising revenue|programmatic|ad[- ]supported revenue|ad revenue|advertising demand|strength in advertising|advertising\s*\|",body,re.I))
+    # A verified official recent report is worth opening even if search only
+    # returned its cover/table. Verify relevance in the actual retrieved text.
+    if verified and not relevant:return None
     signal=None
     signal_window=None
     if verified:
@@ -142,10 +167,24 @@ def report_row(row,publisher,official_sites=(),verified=False,today=None,expecte
                 signal_window="six-month period"
         elif re.search(r"\bcontinued strength in advertising\b|\bstrong (?:growth|performance) in advertising\b",body,re.I):
             signal="advertising_priority"
+        elif lifecycle:
+            signal="mature_game_lifecycle"
         else:
             return None
-    return {"source":row["url"],"title":title,"date":row.get("date") or period[1],
-            "period":period[0],"kind":"Issuer report: company-level advertising signal" if signal else "Issuer earnings-report lead",
-            "scope":publisher,"exact_app":False,"monetization":False,"acquisition":False,
-            "business_report":True,"business_signal":signal,"signal_window":signal_window,"read_mode":row.get("read_mode","search preview"),
+    display_date=row.get("date") or period[1]
+    u=urlsplit(row["url"])
+    if u.hostname in EXCHANGE_HOSTS:
+        # HKEX disclosure filenames encode exchange release date.
+        filed=re.search(r"/(20\d{2})/(\d{2})(\d{2})/\1\2\3\d+\.pdf$",u.path,re.I)
+        if filed:
+            try:display_date=date(int(filed[1]),int(filed[2]),int(filed[3])).isoformat()
+            except ValueError:pass
+    kind=("Issuer report: exact game lifecycle context" if signal=="mature_game_lifecycle" else
+          "Issuer report: company-level advertising signal" if signal else "Issuer earnings-report lead")
+    if title.strip().isdigit() or title.strip() in {"sec.gov","hkexnews.hk"}:
+        title=f"{publisher} {period[0]} issuer report"
+    return {"source":row["url"],"title":title,"date":display_date,
+            "period":period[0],"kind":kind,
+            "scope":publisher,"exact_app":bool(signal=="mature_game_lifecycle"),"report_app":app_name if signal=="mature_game_lifecycle" else None,"monetization":False,"acquisition":False,
+            "business_report":True,"business_signal":signal,"signal_window":signal_window,"preview_relevant":relevant,"read_mode":row.get("read_mode","search preview"),
             "context_only":not verified,"_text":body}

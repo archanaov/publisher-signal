@@ -74,3 +74,11 @@ Only then may the parent company's consolidated reports influence a pitch,
 with separate ownership and report citations. Publisher/partner news must
 document a concrete advertising development. The search provider's HTTP 429
 opens a circuit breaker. All these reads remain on-demand, not bulk crawling.
+
+
+International issuer research separates searches for interim and annual reports
+from generic ad-tech case studies. It recognizes HKEX disclosures and exact
+game lifecycle statements, treats acquisition/marketing costs as different
+from ad revenue, and rejects similarly named sequels. An immersive game may
+prefer free-player ad yield over a generic SDK opener. The coverage display
+shows which kinds of evidence were verified and which remain unverified.

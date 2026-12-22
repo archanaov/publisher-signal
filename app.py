@@ -101,6 +101,12 @@ with analysis_tab:
                 else:
                     st.write("Review performance complaints: not verified in the retrieved listing text")
                 st.caption("Active SDK usage, current mediation, ad load and placement-level eCPM require publisher confirmation.")
+        with st.expander("Research coverage and possible gaps"):
+            for lane,status in r.get("coverage",{}).items():
+                st.write(f"{lane}: {status}")
+            if r.get("research_lanes"):
+                st.caption("Searches attempted: "+", ".join(r["research_lanes"]))
+            st.caption("No verified source is not proof that none exists. Results are limited to the public sources returned during this bounded run.")
         st.subheader("Public evidence")
         stats=r.get("article_check",{})
         if stats.get("attempted"):
