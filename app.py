@@ -18,7 +18,8 @@ analysis_tab,library_tab,geo_tab=st.tabs(["Analyze","Evidence library","Estimate
 book=Bookmarks(os.environ.get("PUBLISHER_SIGNAL_DB", "publisher_signal.sqlite"))
 with analysis_tab:
     with st.form("research"):
-        target=st.text_input("App store URL, bundle ID, or company name",max_chars=250)
+        target=st.text_input("Android package ID, numeric iOS App Store ID, store URL, or company name",max_chars=250,help="For an iOS bundle identifier use ios:com.example.app. Numeric IDs or App Store links work directly.")
+        deep=st.checkbox("Thorough research (more public sources)",value=True,help="Search additional independent product, partner and financial sources within a fixed budget.")
         focus=st.selectbox("Recipient focus (optional)",["Not specified","Ad monetization","Product / engineering","Business / partnerships"])
         with st.expander("Optional contact context"):
             context=st.text_input("One sentence you verified about the recipient",max_chars=220,
@@ -29,7 +30,7 @@ with analysis_tab:
         st.session_state.pop("brief",None)
         try:
             with st.spinner("Finding and reading matching public articles…"):
-                st.session_state.brief=Desk().research(target,recipient_focus=focus)
+                st.session_state.brief=Desk().research(target,recipient_focus=focus,deep=deep,reviewed_sources=book.find)
                 brief=st.session_state.brief
                 if context.strip() and brief.get("pitch"):
                     try:
@@ -50,6 +51,7 @@ with analysis_tab:
             i=r["identity"]
             st.subheader(i["app"])
             st.write(i["publisher"])
+            if i.get("platform")=="iOS":st.caption("iOS App Store ID: "+str(i.get("store_id","")))
             if r.get("parent_company"):
                 parent=r["parent_company"]
                 st.write("Verified parent: "+parent["name"])
@@ -121,7 +123,7 @@ with analysis_tab:
             st.link_button(item["title"], item["source"])
             st.caption(f"{item['kind']} · {item['scope']} · {item.get('read_mode','search preview')} · published {item['date'] or 'date not confirmed'}")
         if not r["evidence"]:
-            st.caption("No matching partner case study surfaced in this search.")
+            st.caption("No matching public article surfaced in this search. Other available evidence may still inform the opener.")
         if r.get("pitch"):
             rec=r["recommendation"]
             st.subheader(rec["angle"])

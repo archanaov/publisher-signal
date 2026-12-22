@@ -47,7 +47,7 @@ def signals(store_id, token=None, confirmed=False, retrieve=None):
         result["calls"]+=1
         try:
             obj=retrieve(store_id,suffix,token)
-            if label=="summary" and (not isinstance(obj,dict) or obj.get("store_id")!=store_id):
+            if label=="summary" and (not isinstance(obj,dict) or str(obj.get("store_id"))!=store_id):
                 raise ValueError("AppGoblin response does not match the requested app.")
             result["summaries"][label]=extract_summary(obj,label)
         except HTTPError as e:
