@@ -125,27 +125,69 @@ def run_scan(c,country,seeds,limit,hosts,net=None):
         except KeyError:raise ValueError("Invalid scan checkpoint")
     return core.scan(c,country,seeds,int(limit),net=net,approved_hosts=hosts)
 
-def render_daily_feed(st,c,p):
-    st.subheader("Daily opportunity feed")
+def lead_view(x):
+    """Plain-language next action; source clues never become guessed contacts."""
+    kind=x["kind"]
+    title=(x.get("app") or x["company"])
+    if x.get("app") and x["company"]!=title:title+=" · "+x["company"]
+    person=x.get("person")
+    role=x.get("role") or "Ad monetization lead"
+    contact=f"{person} — {role} (check current role)" if person else "Find the current ad monetization lead"
+    if kind=="Official dated monetization appointment":
+        signal=f"{person} appointed {role} ({x.get('publication_date','')})."
+        pitch="Ask about their monetization priorities and where additional brand, agency and programmatic demand could improve ad yield."
+        priority="High · Named appointment"
+    elif "opening" in kind:
+        signal=f"Recruiting for {role}; no hire identified."
+        pitch="Ask the existing monetization team whether they are expanding demand partnerships or improving fill and eCPMs."
+        priority="Hiring · Find contact"
+    elif kind=="New exact app-domain authorization":
+        signal=f"New advertising authorization linked to {x.get('label','a demand partner')}; live demand not confirmed."
+        pitch="Explore whether TapMind can add distinct demand to their existing programmatic setup."
+        priority="New demand signal"
+    elif kind=="Observed chart rise":
+        signal=x.get("reason","App chart rank increased.")+" Advertising evidence is available."
+        pitch="Explore improving revenue per player or user as the app grows, without increasing ad frequency."
+        priority="Growth signal"
+    elif kind in {"Verified recent release","Recent verified release"}:
+        signal="Recently released app with advertising evidence."
+        pitch="Ask how the publisher plans to scale programmatic ad revenue as the app grows."
+        priority="New app"
+    else:
+        signal=x.get("reason","Public monetization announcement.")
+        pitch="Ask how the announced change affects their ad revenue priorities and whether TapMind could complement existing partners."
+        priority="Monetization news"
+    return dict(title=title,contact=contact,signal=signal,pitch=pitch,priority=priority)
+
+def render_daily_feed(st,c,p,advanced=False):
+    st.subheader("Who should I contact?")
     ext=feed.get(c,"external_feed",{})
     last=ext.get("last_run") or feed.get(c,"last_run",{})
-    st.caption(("Latest check: "+last.get("at","Not run yet"))+". First valid reads establish baselines; new declarations and hiring signals are not automatic POC verification. Streamlit sleeps; daily execution is external or explicit.")
     all_signals=feed.cards(c)+feed.legacy_cards(c)
     opportunities=[x for x in all_signals if feed.actionable(x)]
     archive=[x for x in all_signals if not feed.actionable(x)]
-    opportunities.sort(key=lambda x:x.get("observed",""),reverse=True)
+    opportunities.sort(key=lambda x:(bool(x.get("person")) and x.get("kind")=="Official dated monetization appointment",x.get("observed","")),reverse=True)
+    if last.get("at"):st.caption("Last checked: "+last["at"][:10])
+    st.caption(f"{len(opportunities)} opportunities to review. Check the contact and audience fit before outreach.")
     if opportunities:
         for x in opportunities[:30]:
-            st.write("**"+x["kind"]+" · "+(x.get("app") or x["company"])+"**")
-            st.caption(x["observed"]+" | "+x.get("company","")+" | "+x.get("role","")+" | "+x.get("qualification","Needs evidence"))
-            st.write(x.get("reason",""))
-            st.link_button("Public evidence",x["source"])
-            if x.get("seller_source"):st.link_button("Seller declaration",x["seller_source"])
-            if x.get("programmatic_evidence") and x["programmatic_evidence"]!=x["source"]:st.link_button("Advertising evidence",x["programmatic_evidence"])
-            if x.get("bundle"):st.code(x["bundle"],language=None);st.caption("Copy exact ID to the existing Analyze tab for a researched opener.")
-            if x.get("person"):st.write("Dated appointment evidence: "+x["person"])
-        st.download_button("Download actionable signals",core.export(opportunities,False),file_name="gtm-opportunities.csv",key="scout_daily_csv")
-    else:st.info("No new programmatic-ad opportunities verified yet. Generic chart movement, unconfirmed ad inventory, and seller-domain-only declarations do not enter this feed.")
+            v=lead_view(x)
+            st.markdown("### "+v["title"])
+            st.caption(v["priority"]+" | Found "+x["observed"][:10])
+            st.write("**Why now:** "+v["signal"])
+            st.write("**Who to contact:** "+v["contact"])
+            st.write("**What to pitch:** "+v["pitch"])
+            st.link_button("See source",x["source"])
+            if x.get("bundle"):
+                st.caption("App ID (copy into Analyze): "+x["bundle"])
+            if x.get("seller_source") or (x.get("programmatic_evidence") and x["programmatic_evidence"]!=x["source"]):
+                with st.expander("More evidence"):
+                    if x.get("seller_source"):st.link_button("Seller declaration",x["seller_source"])
+                    if x.get("programmatic_evidence") and x["programmatic_evidence"]!=x["source"]:st.link_button("Advertising evidence",x["programmatic_evidence"])
+            st.divider()
+        st.download_button("Download leads",core.export(opportunities,False),file_name="gtm-opportunities.csv",key="scout_daily_csv")
+    else:st.info("No verified new ad monetization opportunities yet. Check back after the next daily scan.")
+    if not advanced:return
     with st.expander(f"Unqualified research archive ({len(archive)} signals)"):
         st.caption("These are source clues only, not ready-to-contact leads. No ad relevance verified.")
         for x in archive[:30]:
@@ -223,12 +265,14 @@ def render_daily_feed(st,c,p):
 
 def render_gtm_scout(st,path=None):
     st.header("GTM Scout")
-    st.caption("Daily actionable publisher signals, verified source links and optional qualification. New declarations are not proof of live integrations.")
+    st.caption("Find new programmatic ad monetization opportunities. No manual search needed.")
+    advanced=st.checkbox("Show advanced settings",value=False,key="scout_show_advanced")
     try:p=Path(path) if path else init_path()
     except (ValueError,OSError):st.error("Private Scout storage unavailable");return
     with private_db(p) as c:
         r=latest(c);records=core.records(c,r)
-        render_daily_feed(st,c,p)
+        render_daily_feed(st,c,p,advanced=advanced)
+        if not advanced:return
         with st.expander("Advanced BA qualification and prior pilot",expanded=False):
             st.write(f"{len(records)} candidates · {sum(x['gate']=='Qualified' for x in records)} qualified · {quota(c)}/60 rolling 24-hour attempted requests")
             st.caption("An install/rank or SDK clue never qualifies a publisher. Confirm portfolio DAU or web pageviews, actual ad inventory and eligible GEO. Save the private checkpoint after each change; host storage may disappear on reboot.")

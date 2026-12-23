@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 import gtm_scout_core as core
 import gtm_scout_tab as tab
+import gtm_scout_feed as feed
 from test_gtm_scout_v2 import BA, record
 from test_gtm_scout_core import Fixture
 
@@ -37,6 +38,8 @@ class TabTests(unittest.TestCase):
         with patch.dict(os.environ,{"GTM_SCOUT_DB":str(self.p)}),patch.object(core.Net,"raw",side_effect=AssertionError("Network forbidden")):
             at=AppTest.from_string("import streamlit as st\nfrom gtm_scout_tab import render_gtm_scout\nrender_gtm_scout(st)").run(timeout=15)
             self.assertFalse(at.exception)
+            self.assertEqual(len(at.text_area),0)
+            at.checkbox(key="scout_show_advanced").check().run(timeout=15)
             at.selectbox(key="gtm_scout_kind").select("BA")
             at.text_area(key="gtm_scout_import_text").set_value(BA+record)
             at.button(key="gtm_scout_import").click().run(timeout=15)
@@ -45,6 +48,29 @@ class TabTests(unittest.TestCase):
             self.assertEqual(at.dataframe[0].value.iloc[0]["gate"],"Qualified")
             at2=AppTest.from_string("import streamlit as st\nfrom gtm_scout_tab import render_gtm_scout\nrender_gtm_scout(st)").run(timeout=15)
             self.assertFalse(at2.exception)
+            self.assertEqual(len(at2.dataframe),0)
+            at2.checkbox(key="scout_show_advanced").check().run(timeout=15)
             self.assertEqual(at2.dataframe[0].value.iloc[0]["gate"],"Qualified")
+
+    def test_simple_view_named_hire_first_and_excludes_nonads(self):
+        try:from streamlit.testing.v1 import AppTest
+        except ImportError:self.skipTest("Streamlit not installed")
+        with tab.private_db(self.p) as c:
+            feed.append_cards(c,[
+                feed.make_card("Current relevant opening (first seen)","Sample","Example Games","https://example.org/jobs","2026-12-23",role="Ad Monetization Manager",ownership_source="https://example.org/careers"),
+                feed.make_card("Official dated monetization appointment","Sample","Example Media","https://example.org/news","2026-12-20",role="Head of Programmatic Advertising",person="Jane Smith",publication_date="2026-12-20"),
+                feed.make_card("Recent verified release","Sample","Unverified AI App","https://example.org/app","2026-12-23",bundle="123456")
+            ])
+        with patch.dict(os.environ,{"GTM_SCOUT_DB":str(self.p)}),patch.object(core.Net,"raw",side_effect=AssertionError("Network forbidden")):
+            at=AppTest.from_string("import streamlit as st\nfrom gtm_scout_tab import render_gtm_scout\nrender_gtm_scout(st)").run(timeout=15)
+            self.assertFalse(at.exception)
+            visible=[e.value for e in at.markdown]
+            joined=" ".join(visible)
+            self.assertLess(joined.index("Example Media"),joined.index("Example Games"))
+            self.assertIn("Jane Smith",joined)
+            self.assertIn("no hire identified",joined)
+            self.assertNotIn("Unverified AI App",joined)
+            self.assertNotIn("rolling-day HTTP",joined)
+            self.assertEqual(len(at.text_area),0)
 
 if __name__=="__main__":unittest.main()
