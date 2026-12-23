@@ -8,6 +8,7 @@ import sqlite3
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 import gtm_scout_core as core
 import gtm_scout_feed as feed
 
@@ -66,10 +67,13 @@ def backup(c):
         return p.read_bytes()
 
 def validate_state(k,d):
-    if k in ("watches","cards","job_watches","news_watches","chart_countries") or k.startswith("news:"):
+    if k in ("watches","cards","job_watches","news_watches","chart_countries","queued_seller_links") or k.startswith("news:"):
         if not isinstance(d,list):raise ValueError("Invalid Scout state")
     elif not isinstance(d,dict):raise ValueError("Invalid Scout state")
-    if not (k in ("watches","cards","job_watches","news_watches","chart_countries","apps","attempts","aux_attempts","last_run","external_feed") or re.fullmatch(r"(?:feed|news):[a-f0-9]{24}",k) or re.fullmatch(r"chart:[a-z]{2}|jobs:[A-Za-z0-9_-]{1,75}",k)):raise ValueError("Unknown Scout state key")
+    if not (k in ("watches","cards","job_watches","news_watches","chart_countries","apps","attempts","aux_attempts","last_run","external_feed","queued_seller_links") or re.fullmatch(r"(?:feed|news):[a-f0-9]{24}",k) or re.fullmatch(r"chart:[a-z]{2}|jobs:[A-Za-z0-9_-]{1,75}",k)):raise ValueError("Unknown Scout state key")
+    if k=="queued_seller_links":
+        if len(d)>30 or len(set(d))!=len(d):raise ValueError("Invalid queued seller links")
+        for url in d:validate_seller_link(url)
     if k=="cards":
         if len(d)>1500 or any(not isinstance(x,dict) or not all(y in x for y in ("kind","company","source","observed")) for x in d):raise ValueError("Invalid card list")
         for x in d:feed.public_url(x["source"])
@@ -124,6 +128,54 @@ def run_scan(c,country,seeds,limit,hosts,net=None):
             if time.time()-last<86400:raise ValueError("Daily Scout scan already recorded. Wait 24 hours.")
         except KeyError:raise ValueError("Invalid scan checkpoint")
     return core.scan(c,country,seeds,int(limit),net=net,approved_hosts=hosts)
+
+def validate_seller_link(raw):
+    """Queue public candidates only, never fetch/approve from a form submission."""
+    if not isinstance(raw,str) or len(raw)>500:raise ValueError("Invalid link")
+    url=raw.strip()
+    if any(ch.isspace() or ord(ch)<32 for ch in url):raise ValueError("Invalid link")
+    u=urlsplit(feed.public_url(url,"/sellers.json"))
+    if u.query or u.path.endswith("//sellers.json") or "%" in u.netloc or "\\" in url:raise ValueError("Invalid link")
+    return "https://"+u.hostname+u.path
+
+def seller_queue(c):
+    return feed.get(c,"queued_seller_links",[])
+
+def seller_watchlist(c):
+    return feed.get(c,"external_feed",{}).get("watches") or feed.watches(c)
+
+def queue_seller_link(c,raw):
+    url=validate_seller_link(raw)
+    if any(x["url"]==url for x in seller_watchlist(c)):return "already listed"
+    known={x["url"] for x in seller_watchlist(c)}
+    pending=[x for x in seller_queue(c) if x not in known]
+    if url in pending:return "already queued"
+    if len(pending)>=30:raise ValueError("Review existing links before adding more.")
+    feed.put(c,"queued_seller_links",pending+[url])
+    return "queued"
+
+def render_seller_links(st,c,p):
+    with st.expander("Add a sellers.json link",expanded=False):
+        st.caption("Paste the public link. I'll review the source before adding it to daily monitoring.")
+        with st.form("scout_quick_seller_link",clear_on_submit=True):
+            url=st.text_input("sellers.json link",placeholder="https://example.com/sellers.json",key="scout_pending_url")
+            submitted=st.form_submit_button("Add link")
+        if submitted:
+            try:
+                with exclusive(p):
+                    with c:result=queue_seller_link(c,url)
+                st.success("Saved for review." if result=="queued" else ("Already waiting for review." if result=="already queued" else "Already on the watchlist."))
+            except (ValueError,TypeError,sqlite3.Error):st.error("Please enter the exact public HTTPS sellers.json URL (no access tokens or extra parameters).")
+        watch=seller_watchlist(c)
+        known={x["url"]:x for x in watch}
+        pending=[u for u in seller_queue(c) if u not in known]
+        if pending:
+            st.markdown("**Waiting for review**")
+            for u in pending:st.write(u)
+            st.caption("Saved in this app; daily monitoring starts after the cloud runner verifies and accepts the source. If the app is unavailable, you can send the link in chat.")
+        st.caption(f"{sum(bool(x.get('approved')) for x in watch)} approved sources · {len(watch)} watchlist candidates")
+        with st.expander("View watchlist"):
+            for x in watch:st.write(x["label"]+" — "+("Approved for checks" if x.get("approved") else "Needs review"))
 
 def lead_view(x):
     """Plain-language next action; source clues never become guessed contacts."""
@@ -271,6 +323,7 @@ def render_gtm_scout(st,path=None):
     except (ValueError,OSError):st.error("Private Scout storage unavailable");return
     with private_db(p) as c:
         r=latest(c);records=core.records(c,r)
+        render_seller_links(st,c,p)
         render_daily_feed(st,c,p,advanced=advanced)
         if not advanced:return
         with st.expander("Advanced BA qualification and prior pilot",expanded=False):

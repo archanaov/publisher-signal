@@ -52,6 +52,35 @@ class TabTests(unittest.TestCase):
             at2.checkbox(key="scout_show_advanced").check().run(timeout=15)
             self.assertEqual(at2.dataframe[0].value.iloc[0]["gate"],"Qualified")
 
+    def test_paste_sellers_link_no_auto_approval(self):
+        url="https://network.example.org/sellers.json"
+        with tab.private_db(self.p) as c:
+            self.assertEqual(tab.queue_seller_link(c,url),"queued")
+            self.assertEqual(tab.queue_seller_link(c,url),"already queued")
+            self.assertEqual(tab.seller_queue(c),[url])
+            self.assertFalse(any(x["url"]==url for x in tab.seller_watchlist(c)))
+            self.assertEqual(tab.quota(c),0)
+            for bad in ("http://network.example.org/sellers.json","https://network.example.org/sellers.json?token=secret","https://localhost/sellers.json","https://127.0.0.1/sellers.json","https://network.example.org/","https://user:pass@network.example.org/sellers.json"):
+                with self.assertRaises(ValueError):tab.queue_seller_link(c,bad)
+            c.commit()
+            data=tab.backup(c)
+        with tab.private_db(self.q) as c:
+            tab.restore(c,data)
+            self.assertEqual(tab.seller_queue(c),[url])
+    def test_paste_link_visible_in_normal_scout(self):
+        try:from streamlit.testing.v1 import AppTest
+        except ImportError:self.skipTest("Streamlit not installed")
+        with patch.dict(os.environ,{"GTM_SCOUT_DB":str(self.p)}),patch.object(core.Net,"raw",side_effect=AssertionError("Network forbidden")):
+            at=AppTest.from_string("import streamlit as st\nfrom gtm_scout_tab import render_gtm_scout\nrender_gtm_scout(st)").run(timeout=15)
+            self.assertFalse(at.exception)
+            at.text_input(key="scout_pending_url").set_value("https://network.example.org/sellers.json")
+            at.button(key="FormSubmitter:scout_quick_seller_link-Add link").click().run(timeout=15)
+            self.assertFalse(at.exception)
+            self.assertTrue(any("Saved for review" in x.value for x in at.success))
+            self.assertTrue(any("network.example.org/sellers.json" in x.value for x in at.markdown))
+        with tab.private_db(self.p) as c:
+            self.assertEqual(tab.seller_queue(c),["https://network.example.org/sellers.json"])
+            self.assertEqual(tab.quota(c),0)
     def test_simple_view_named_hire_first_and_excludes_nonads(self):
         try:from streamlit.testing.v1 import AppTest
         except ImportError:self.skipTest("Streamlit not installed")
