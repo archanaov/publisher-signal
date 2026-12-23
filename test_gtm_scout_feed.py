@@ -117,6 +117,31 @@ class ScoutFeed(unittest.TestCase):
         self.assertIn("first seen",c["kind"])
         n.data[url]="no link"
         with self.assertRaises(ValueError):f.check_jobs(self.c,n,b,self.now+f.DAY)
+    def test_job_close_requires_two_complete_reads_and_generic_role_ignored(self):
+        url="https://publisher.example.org/careers";board="https://boards-api.greenhouse.io/v1/boards/acme/jobs"
+        b={"company":"Example Publisher","company_url":url,"token":"acme","approved":True}
+        def job(i,title):return {"id":i,"title":title,"absolute_url":f"https://boards.greenhouse.io/acme/jobs/{i}","updated_at":core.now()}
+        n=Net({url:"<a href='https://boards.greenhouse.io/acme'>Careers</a>",board:json.dumps({"jobs":[job(1,"Ad Monetization Lead"),job(2,"Subscription Monetization Manager")]})})
+        f.check_jobs(self.c,n,b,self.now)
+        self.assertEqual(len(f.cards(self.c)),1)
+        n.data[board]=json.dumps({"jobs":[job(2,"Subscription Monetization Manager")]})
+        f.check_jobs(self.c,n,b,self.now+f.DAY)
+        self.assertTrue(f.actionable(f.cards(self.c)[0]))
+        n.data[board]=json.dumps({"jobs":[{"id":8}]})
+        with self.assertRaises(ValueError):f.check_jobs(self.c,n,b,self.now+2*f.DAY)
+        self.assertTrue(f.actionable(f.cards(self.c)[0]))
+        n.data[board]=json.dumps({"jobs":[job(2,"Subscription Monetization Manager")]})
+        f.check_jobs(self.c,n,b,self.now+3*f.DAY)
+        self.assertFalse(f.actionable(f.cards(self.c)[0]))
+        # Reopen only on an actual verified board observation. Deduplicate the old card.
+        n.data[board]=json.dumps({"jobs":[job(1,"Ad Monetization Lead")]})
+        f.check_jobs(self.c,n,b,self.now+4*f.DAY)
+        self.assertTrue(f.actionable(f.cards(self.c)[0]))
+        self.assertEqual(len(f.cards(self.c)),1)
+    def test_imported_job_closure_updates_existing_card(self):
+        x=f.make_card("Current relevant opening (first seen)","Company","Example",A,core.now(),role="Ad Monetization Lead",ownership_source="https://example.org/careers",event="1")
+        f.append_cards(self.c,[x]);f.append_cards(self.c,[dict(x,closed_observed=core.now())])
+        self.assertEqual(len(f.cards(self.c)),1);self.assertFalse(f.actionable(f.cards(self.c)[0]))
     def test_news_reads_public_article_not_headline(self):
         url="https://publisher.example.org/feed";link="https://publisher.example.org/news/up"
         date=core.now()[:10]+"T00:00:00Z"

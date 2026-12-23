@@ -253,10 +253,12 @@ def render_daily_feed(st,c,p,advanced=False):
     else:st.info("No verified new ad monetization opportunities yet. Check back after the next daily scan.")
     if not advanced:return
     with st.expander(f"Unqualified research archive ({len(archive)} signals)"):
-        st.caption("These are source clues only, not ready-to-contact leads. No ad relevance verified.")
+        st.caption("These are source clues, stale signals, or openings no longer listed. They are not current outreach priorities.")
         for x in archive[:30]:
             st.write(x["kind"]+" · "+(x.get("app") or x["company"]))
-            st.caption(x.get("reason",""));st.link_button("Source clue",x["source"])
+            st.caption(x.get("reason",""))
+            if x.get("closed_observed"):st.caption("Absent from two comparable official job-board reads (as of "+x["closed_observed"][:10]+").")
+            st.link_button("Source clue",x["source"])
     w=ext.get("watches") or feed.watches(c);states=ext.get("attempts") or feed.get(c,"attempts",{})
     st.caption(f"{sum(x['approved'] for x in w)} approved / {len(w)} configured seller endpoints · {quota(c)}/60 rolling-day HTTP attempts.")
     with st.expander("Competitor watchlist and data-source status"):

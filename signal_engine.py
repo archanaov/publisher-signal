@@ -270,9 +270,21 @@ def corroborated_short_app_case(identity,title,body,ident=""):
         return False
     if re.search(r"\b"+re.escape(brand)+r"\s+(?:2|ii|sequel)\b",title_words):return False
     if ident and PACKAGE.fullmatch(ident) and re.search(r"(?<![\w.])"+re.escape(ident)+r"(?![\w.])",body):return True
-    explicit_app=bool(re.search(r"\b"+re.escape(brand)+r"\s+(?:(?:is|operates|provides)\s+(?:a|an|the)\s+)?(?:[a-z0-9-]+\s+){0,7}(?:app|application|platform)\b",re.sub(r"\s+"," ",body),re.I))
+    explicit_app=bool(re.search(r"\b"+re.escape(brand)+r"\s+(?:(?:is|operates|provides)\s+(?:a|an|the)\s+)?(?:[a-z0-9-]+\s+){0,7}(?:app|application|platform)\b",body_words,re.I))
     if not explicit_app:return False
     if len(company)>=7 and f" {company} " in f" {body_words} ":return True
+    # A distinctive short store brand can also be corroborated by its exact
+    # store-linked developer domain (not a third-party privacy/support URL).
+    # The article must explicitly describe the named app and appear on a
+    # reviewed partner site; caller enforces actual read and approved host.
+    compact=lambda value:re.sub(r"[^a-z0-9]","",value.lower())
+    normalized=compact(brand)
+    if len(normalized)>=8 and len(set(normalized))>=5:
+        for link in identity.get("website_links",[]):
+            if link.get("role","").lower() not in {"website","developer website","developer site","developer"}:continue
+            host=(urlsplit(link.get("url","")).hostname or "").lower().removeprefix("www.")
+            labels=host.split(".")
+            if len(labels)==2 and compact(labels[0])==normalized:return True
     return brand==company and bool(re.search(r"\d",brand) and re.search(r"[a-z]",brand))
 
 def verified_format_case_scope(brand, publisher, title, body):
@@ -322,7 +334,7 @@ def partner_queries(app,publisher):
     return [f'"{app}" "{company}" ad monetization case study',
             f'"{app}" rewarded ads ARPDAU site:unity.com',
             f'"{app}" ad revenue mediation case study site:admob.google.com',
-            f'"{company}" "{app}" (banner floor OR native MREC OR rewarded OR ad-free) monetization',
+            f'"{company}" (ad monetization OR rewarded ads OR mediation OR ad revenue) case study portfolio',
             f'"{app}" (header bidding OR waterfall OR bidder pool) monetization partner case study']
 
 def case_family_key(url,title=""):
@@ -972,7 +984,7 @@ class Desk:
             collect(hits)
             if deep and out["identity"] and hasattr(client,"fetch_articles") and not getattr(client,"rate_limited",False):
                 prev=out["evidence"];out["evidence"]=[]
-                collect(discover("Find original ad-tech vendor case studies for this exact app, especially its documented ad formats, ad monetization, app-open, native, rewarded placements, payer segmentation and ad yield. Prefer primary Google AdMob and Unity LevelPlay case libraries over acquisition or generic revenue articles.",partner_queries(app,name)))
+                collect(discover("Find original ad-tech vendor case studies for this exact app, especially its documented ad formats, ad monetization, app-open, native, rewarded placements, payer segmentation and ad yield. Prefer primary Google AdMob and Unity LevelPlay case libraries over acquisition or generic revenue articles. Also look for a case about the exact developer’s game portfolio even if the individual title is not mentioned; keep its scope at publisher level.",partner_queries(app,name)))
                 targeted=out["evidence"];out["evidence"]=[]
                 seen=set()
                 for item in sorted(targeted+prev,key=lambda x:(bool(x.get("partner_case") and x.get("monetization")),bool(x.get("monetization")),bool(x.get("exact_app"))),reverse=True):

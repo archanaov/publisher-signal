@@ -13,6 +13,13 @@ class NewGenericCasePrecision(unittest.TestCase):
         self.assertIn(phrase,out["linkedin_opener"])
         self.assertIn("TapMind",out["linkedin_opener"])
         return out
+    def test_distinctive_store_domain_corrobates_punctuated_short_brand(self):
+        i={"app":"Puzz'link - Daily Rewards & Events","publisher":"Studio XYZ","website_links":[{"role":"website","url":"https://puzz-link.app/"}]}
+        title="Puzz'link boosts ad revenue by adding networks"
+        body="Puzz'link, a popular companion mobile app, added three new ad networks to mediation and increased eCPM."
+        self.assertTrue(corroborated_short_app_case(i,title,body))
+        self.assertFalse(corroborated_short_app_case(dict(i,website_links=[{"role":"privacy","url":"https://puzz-link.app/privacy"}]),title,body))
+        self.assertFalse(corroborated_short_app_case(i,"Puzz'link 2 boosts ad revenue",body))
     def test_native_mrec(self):
         self.run_case("Example App integrated the SDK using the medium rectangle (MREC) native format. This supported user experience and ad revenue.", "Historical native MREC strategy","MREC")
     def test_native_mrec_conditional(self):

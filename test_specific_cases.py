@@ -14,6 +14,8 @@ class SpecificCases(unittest.TestCase):
         self.assertEqual(result["source"],self.case["source"])
         self.assertIn("TapMind",result["opener"])
         return result
+    def test_named_audience_network_addition(self):
+        self.check("The team integrated Example Audience Network into its mediation and improved ad revenue.", "Historical mediation network diversification","diversifying demand partners")
     def test_operational_auction_efficiency(self):
         self.check("Example Utility previously used waterfall mediation. Bidding improved ad revenue while reducing time spent managing the setup.", "Historical operational auction efficiency","management effort")
     def test_sdk_latency(self):

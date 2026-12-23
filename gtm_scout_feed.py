@@ -38,6 +38,8 @@ FEED_BYTES=32_000_000
 DAY=86400
 ROLE_RE=re.compile(r"\b(?:ad[ -]?(?:ops|operations)|moneti[sz]ation|programmatic|yield management|ad mediation|header bidding|ad[ -]?tech|advertising technology|advanced advertising)\b",re.I)
 
+AD_ROLE_RE=re.compile(r"\b(?:ad[ -]?(?:ops|operations|moneti[sz]ation|mediation|tech|sales|revenue|yield)|advertising[ -]+(?:moneti[sz]ation|operations|technology|sales|revenue)|programmatic|yield management|header bidding|advanced advertising)\b",re.I)
+
 def stamp(t=None):return datetime.fromtimestamp(time.time() if t is None else t,timezone.utc).isoformat(timespec="seconds")
 def valid_domain(d):
     return isinstance(d,str) and ascii_host(d)==d and core.host("https://"+d)==d
@@ -138,10 +140,17 @@ def make_card(kind,label,entity,source,observed,**kwargs):
     return card
 def cards(c):return get(c,"cards",[])
 def append_cards(c,new):
-    old=cards(c);keys={(x["kind"],x["source"],x.get("event",""),x.get("bundle","")) for x in old}
+    def identity(x):
+        kind="job opening" if x["kind"] in {"Current relevant opening (first seen)","New relevant opening (first seen)"} else x["kind"]
+        return (kind,x["source"],x.get("event",""),x.get("bundle",""))
+    old=cards(c);keys={identity(x):x for x in old}
     for x in new:
-        k=(x["kind"],x["source"],x.get("event",""),x.get("bundle",""))
-        if k not in keys:old.append(x);keys.add(k)
+        k=identity(x)
+        if k not in keys:old.append(x);keys[k]=x
+        elif x["kind"] in {"Current relevant opening (first seen)","New relevant opening (first seen)"}:
+            # A newer authoritative export can carry closure or reopening for the same card.
+            if x.get("closed_observed"):keys[k]["closed_observed"]=x["closed_observed"]
+            else:keys[k].pop("closed_observed",None)
     put(c,"cards",old[-1500:])
 def apps(c):
     return get(c,"apps",{})
@@ -257,6 +266,7 @@ def run_daily(c,net=None,clock=None,max_checks=8):
 def actionable(card):
     """The main feed is commercial-ad opportunities only, not a generic app feed."""
     kind=card.get("kind","")
+    if card.get("closed_observed"):return False
     if kind=="New exact app-domain authorization":
         return bool(card.get("bundle") and card.get("seller_source") and card.get("programmatic_evidence") and card.get("relationship") in {"DIRECT","RESELLER"})
     if kind in {"Observed chart rise","Verified recent release","Recent verified release"}:
@@ -351,9 +361,16 @@ def check_jobs(c,net,board,clock=None):
     u="https://boards-api.greenhouse.io/v1/boards/"+token+"/jobs"
     data=json.loads(net.get(u))
     if not isinstance(data.get("jobs"),list):raise ValueError("Incomplete job listing")
+    total=(data.get("meta") or {}).get("total")
+    if total is not None and (type(total) is not int or total!=len(data["jobs"])):
+        raise ValueError("Paginated or incomplete board; previous baseline retained")
+    if any(not isinstance(j,dict) or type(j.get("id")) is not int or not isinstance(j.get("title"),str) or not j.get("title") or not isinstance(j.get("absolute_url"),str) or not isinstance(j.get("updated_at"),str) for j in data["jobs"]):
+        raise ValueError("Incomplete job entry; previous baseline retained")
+    if len({j["id"] for j in data["jobs"]})!=len(data["jobs"]):
+        raise ValueError("Duplicate job IDs; previous baseline retained")
     current={}
     for j in data["jobs"]:
-        if not ROLE_RE.search(j.get("title","")):continue
+        if not AD_ROLE_RE.search(j.get("title","")):continue
         url=public_url(j["absolute_url"])
         path=urlsplit(url).path
         if not re.fullmatch(r"/"+re.escape(token)+r"/jobs/"+str(j["id"])+r"/?",path) or urlsplit(url).hostname not in ("boards.greenhouse.io","job-boards.greenhouse.io","job-boards.eu.greenhouse.io"):continue
@@ -362,6 +379,23 @@ def check_jobs(c,net,board,clock=None):
     if old is None: # first sight, not newly created posting
         new=[(i,x,"Current relevant opening (first seen)") for i,x in current.items() if core.recent(x["updated"])]
     else:new=[(i,x,"New relevant opening (first seen)") for i,x in current.items() if i not in old]
+    # Only rows associated with this reviewed board; other manual/job cards remain untouched.
+    missing_key=key+":missing"
+    prior_missing=get(c,missing_key,{})
+    next_missing={i:n+1 for i,n in prior_missing.items() if i not in current}
+    if old is not None:
+        next_missing.update({i:1 for i in old if i not in current and i not in next_missing})
+    changed_cards=cards(c)
+    for x in changed_cards:
+        if x.get("company")!=board["company"] or x.get("kind") not in {"Current relevant opening (first seen)","New relevant opening (first seen)"}:continue
+        i=x.get("event","")
+        if not re.fullmatch(r"/"+re.escape(token)+r"/jobs/"+re.escape(i)+r"/?",urlsplit(x.get("source","")).path):continue
+        if i in current:x.pop("closed_observed",None)
+        else:
+            next_missing.setdefault(i,1)
+            if next_missing[i]>=2:x["closed_observed"]=stamp(t)
+    put(c,"cards",changed_cards)
+    put(c,missing_key,{i:min(n,2) for i,n in next_missing.items()})
     append_cards(c,[make_card(kind,board["company"],board["company"],x["source"],stamp(t),event=i,role=x["title"],reason="Official recruiting evidence; open role, not an employee or confirmed monetization change.",ownership_source=company_url) for i,x,kind in new])
     put(c,key,current);c.commit()
     return "baseline" if old is None else "compared"

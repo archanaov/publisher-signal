@@ -144,7 +144,7 @@ def specific_case_hook(case, app):
          "improving interstitial eCPM with advertiser competition",
          "if interstitial ads are still part of the experience, could differentiated, brand-appropriate demand improve yield without more ads?"),
         ("Historical mediation network diversification",
-         r"\b(?:added|adding|integrated|integrating|onboarded|introduced|expanded|diversified)\b[^.!?]{0,90}\b(?:ad networks?|demand partners?|bidding partners?)\b",
+         r"\b(?:added|adding|integrated|integrating|onboarded|introduced|expanded|diversified)\b[^.!?]{0,90}\b(?:ad networks?|advertising networks?|demand partners?|bidding partners?|audience network)\b|\b(?:added|adding|integrated|integrating)\b[^.!?]{0,60}\b(?:more|additional|new) networks?\b[^.!?]{0,65}\bmediation\b",
          r"\b(?:mediation|ad revenue|eCPMs?|fill rate|auction|yield|ARPDAU)\b",
          "diversifying demand partners in mediation",
          "could an additional compatible advertiser source bring incremental yield without changing the placements?"),
