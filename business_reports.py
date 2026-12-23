@@ -54,7 +54,7 @@ def report_period(row, today=None):
         found=[]
         for m in re.finditer(r"\bQ([1-4])\s*[- /]?\s*(?:FY\s*)?(20\d\d|\d{2})\b",text,re.I):
             found.append((int(m[1]),int(m[2])+(2000 if len(m[2])==2 else 0)))
-        for m in re.finditer(r"\b(first|second|third|fourth) quarter(?: (?:of|fiscal))?\s+(20\d\d)\b",text,re.I):
+        for m in re.finditer(r"\b(first|second|third|fourth)[ -]quarter(?: (?:of|fiscal))?\s+(20\d\d)\b",text,re.I):
             found.append((("first","second","third","fourth").index(m[1].lower())+1,int(m[2])))
         for m in re.finditer(r"\b(20\d\d)\s*[- /]?\s*Q([1-4])\b",text,re.I):
             found.append((int(m[2]),int(m[1])))
@@ -144,6 +144,8 @@ def report_row(row,publisher,official_sites=(),verified=False,today=None,expecte
     if verified and not relevant:return None
     signal=None
     signal_window=None
+    signal_segment=None
+    reported_change=None
     if verified:
         # Require direct issuer text, not a title or search-only snippet.
         if len(body.strip())<100:return None
@@ -154,23 +156,106 @@ def report_row(row,publisher,official_sites=(),verified=False,today=None,expecte
         same_issuer=bool(expected_cik and reg.hostname in {"www.sec.gov","sec.gov"} and cik and int(cik[1])==int(expected_cik))
         if not same_issuer and not any(f" {alias} " in f" {normalized} " for alias in issuer_aliases(publisher)):
             return None
+        # A multi-segment issuer may have opposite results across brands.
+        # Prefer a clearly headed segment matching the target app brand;
+        # otherwise refuse conflicting revenue directions rather than picking
+        # whichever regex appears first. A segment is not app-level evidence.
         body_for_signal=re.sub(r"[*_]+","",body)
-        if re.search(r"(?:declin\w+|lower|decreas\w+|fell|reduc\w+)\s+(?:in\s+)?(?:premium\s+)?programmatic\s+(?:ad(?:vertising)?\s+)?(?:volume|revenue|demand)",body_for_signal,re.I):
+        app_brand=words(re.split(r"[:™®]|\s+[-–—|]\s+",app_name or "",maxsplit=1)[0])
+        signal_segment=None
+        if len(app_brand)>=5:
+            headings=list(re.finditer(r"(?m)^\s{0,3}#{1,6}\s+([^\n]{3,100})\s*$",body))
+            matching=[(i,m) for i,m in enumerate(headings)
+                      if f" {app_brand} " in f" {words(m[1])} "
+                      and len(words(m[1]).split())<=7
+                      and not re.search(r"\b(?:2|ii|sequel|report(?:s|ed)?|earnings|results|guidance|quarter|highlights|financial|outlook|20\d{2})\b",words(m[1]),re.I)]
+            if len(matching)==1:
+                i,m=matching[0]
+                section=body[m.end():headings[i+1].start() if i+1<len(headings) else len(body)]
+                if re.search(r"advertising revenue|ad[- ]supported revenue|ad revenue|programmatic",section,re.I):
+                    body_for_signal=re.sub(r"[*_]+","",section)
+                    signal_segment=m[1].strip(" *#")
+        if not signal_segment and len(app_brand)>=5:
+            # SEC releases often encode headings as bold paragraphs, not
+            # HTML h-tags. Accept one explicit segment-highlights heading
+            # naming the exact app brand, and only its local narrative.
+            plain=list(re.finditer(r"(?im)^\s*(?:##\s*)?([^\n]{5,120}?)\s+segment highlights\s*$",body))
+            targets=[(i,m) for i,m in enumerate(plain) if f" {app_brand} " in f" {words(m[1])} "
+                      and not re.search(r"\b(?:2|ii|sequel)\b",words(m[1]))]
+            if len(targets)==1:
+                i,m=targets[0]
+                end=plain[i+1].start() if i+1<len(plain) else len(body)
+                lines=body[m.end():end].splitlines()[:12]
+                section="\n".join(lines)
+                if re.search(r"advertising revenue|ad[- ]supported revenue|ad revenue|programmatic",section,re.I):
+                    body_for_signal=re.sub(r"[*_]+","",section)
+                    signal_segment=re.sub(r"^(?:(?:first|second|third|fourth)[ -]quarter\s+20\d{2}|Q[1-4]\s+20\d{2})\s+","",m[1].strip(),flags=re.I)
+        pressure=bool(re.search(r"(?:declin\w+|lower|decreas\w+|fell|reduc\w+)\s+(?:in\s+)?(?:premium\s+)?programmatic\s+(?:ad(?:vertising)?\s+)?(?:volume|revenue|demand)",body_for_signal,re.I))
+        # Reported digital results are more relevant than print or total
+        # advertising for an app pitch; never combine digital and print.
+        digital_down=bool(re.search(r"digital advertising revenues?\s+(?:of\s+\$[\d,.]+\s*(?:million|billion)\s+)?(?:decreased|declined|fell|was down)|lower\s+digital advertising revenues?",body_for_signal,re.I))
+        digital_up=bool(re.search(r"digital advertising revenues?\s+(?:of\s+\$[\d,.]+\s*(?:million|billion)\s+)?(?:increased|grew|rose|was up)|higher\s+digital advertising revenues?",body_for_signal,re.I))
+        if digital_down or digital_up:
+            down,up=digital_down,digital_up
+            if not signal_segment:signal_segment="digital advertising business"
+        else:
+            down=bool(re.search(r"(?:advertising|ad) revenues?\s+(?:of\s+\$[\d,.]+\s*(?:million|billion)\s+)?(?:decreased|declined|fell|was down)|lower\s+(?:digital\s+)?advertising revenues?",body_for_signal,re.I))
+            up=bool(re.search(r"(?:advertising|ad(?:[- ]supported)?) revenues?\s*(?:of\s+\$[\d,.]+\s*(?:million|billion)\s+)?(?:increased|grew|rose|was up)|higher\s+(?:digital\s+)?advertising revenues?",body_for_signal,re.I))
+        # Distinguish explicitly sequential quarterly changes from YoY.
+        # A recovery can coexist with YoY decline; do not call it overall growth.
+        seq_subject=r"\b(?:digital\s+)?(?:advertising|ad(?:[- ]supported)?) revenues?\b"
+        seq_direction=r"(?P<verb>increased|grew|rose|was up|decreased|declined|fell|was down)"
+        seq_values=set()
+        for match in re.finditer(seq_subject+r"\s+(?:of\s+[$€£][\d,.]+\s*(?:million|billion)\s+)?"+seq_direction+r"\s+(?:by\s+)?(?P<num>\d{1,3}(?:\.\d{1,2})?)\s*(?:%|percent)\s+(?:quarter[- ]over[- ]quarter|sequentially|qoq|(?:compared (?:with|to)|versus|vs\.?)\s+(?:the\s+)?(?:prior|previous|preceding) quarter|(?:compared (?:with|to)|versus|vs\.?)\s+Q[1-4]\b)",body_for_signal[:2500],re.I):
+            line=body_for_signal[max(0,body_for_signal.rfind("\n",0,match.start())):match.start()]
+            if re.search(r"forecast|outlook|guidance|expect|nine months|year.to.date|six months",line,re.I):continue
+            direction="increase" if match["verb"].lower() in {"increased","grew","rose","was up"} else "decrease"
+            n=float(match["num"])
+            if 0<n<=1000:seq_values.add((direction,n))
+        if len(seq_values)==1 and re.fullmatch(r"Q[1-4] 20\d{2}",period[0]):
+            direction,n=next(iter(seq_values))
+            signal="advertising_growth" if direction=="increase" else "advertising_pressure"
+            reported_change={"percent":n,"direction":direction,"basis":"quarter-over-quarter"}
+        elif down and up:
+            # Without an unambiguous comparable segment/period, this is not
+            # a safe directional hook. Lifecycle may independently be useful.
+            if lifecycle:
+                signal="mature_game_lifecycle"
+                signal_segment=None
+            else:
+                return None
+        elif pressure:
             signal="programmatic_pressure"
-        elif re.search(r"(?:advertising|ad) revenue\s+(?:decreased|declined|fell|was down)|lower\s+(?:digital\s+)?advertising revenue",body_for_signal,re.I):
+        elif down:
             signal="advertising_pressure"
-        elif re.search(r"(?:advertising|ad(?:[- ]supported)?) revenue\s*(?:increased|grew|rose|was up)|higher\s+(?:digital\s+)?advertising revenue",body_for_signal,re.I):
+        elif up:
             signal="advertising_growth"
             if re.search(r"(?:nine months|year.to.date).{0,260}higher\s+(?:digital\s+)?advertising revenue",body_for_signal,re.I|re.S):
                 signal_window="year-to-date"
             elif re.search(r"six months.{0,260}higher\s+(?:digital\s+)?advertising revenue",body_for_signal,re.I|re.S):
                 signal_window="six-month period"
-        elif re.search(r"\bcontinued strength in advertising\b|\bstrong (?:growth|performance) in advertising\b",body,re.I):
+        elif re.search(r"\bcontinued strength in advertising\b|\bstrong (?:growth|performance) in advertising\b",body_for_signal,re.I):
             signal="advertising_priority"
         elif lifecycle:
             signal="mature_game_lifecycle"
+            signal_segment=None
         else:
             return None
+        # Only convey a number when it is explicitly the reported year-over-year
+        # change in the same revenue category and unambiguous in the opening
+        # results/highlights. Never infer percentages from tables or forecasts.
+        if signal in ("advertising_growth","advertising_pressure") and not signal_window and not reported_change:
+            subject=r"digital advertising revenues?" if (digital_down or digital_up) else r"(?:total )?(?:advertising|ad(?:[- ]supported)?) revenues?"
+            direction=r"(?:increased|grew|rose|was up)" if signal=="advertising_growth" else r"(?:decreased|declined|fell|was down)"
+            excerpt=body_for_signal[:2500]
+            values=set()
+            for match in re.finditer(r"(?i)\b"+subject+r"\s+(?:of\s+\$[\d,.]+\s*(?:million|billion)\s+)?"+direction+r"\s+(\d{1,3}(?:\.\d{1,2})?)\s*(?:%|percent)\s+year[- ]over[- ]year",excerpt):
+                line=excerpt[max(0,excerpt.rfind("\n",0,match.start())):match.start()]
+                if re.search(r"forecast|outlook|guidance|expect|nine months|year.to.date|six months",line,re.I):continue
+                values.add(float(match[1]))
+            if len(values)==1:
+                n=next(iter(values))
+                if 0<n<=1000:reported_change={"percent":n,"direction":"increase" if signal=="advertising_growth" else "decrease","basis":"year-over-year"}
     display_date=row.get("date") or period[1]
     u=urlsplit(row["url"])
     if u.hostname in EXCHANGE_HOSTS:
@@ -186,5 +271,5 @@ def report_row(row,publisher,official_sites=(),verified=False,today=None,expecte
     return {"source":row["url"],"title":title,"date":display_date,
             "period":period[0],"kind":kind,
             "scope":publisher,"exact_app":bool(signal=="mature_game_lifecycle"),"report_app":app_name if signal=="mature_game_lifecycle" else None,"monetization":False,"acquisition":False,
-            "business_report":True,"business_signal":signal,"signal_window":signal_window,"preview_relevant":relevant,"read_mode":row.get("read_mode","search preview"),
+            "business_report":True,"business_signal":signal,"signal_window":signal_window,"signal_segment":signal_segment,"reported_change":reported_change,"preview_relevant":relevant,"read_mode":row.get("read_mode","search preview"),
             "context_only":not verified,"_text":body}

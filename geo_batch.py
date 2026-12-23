@@ -8,6 +8,9 @@ import os
 import re
 import socket
 import time
+import threading
+from contextlib import contextmanager
+from email.utils import parsedate_to_datetime
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -29,6 +32,63 @@ FIELDNAMES = ("row", "bundle_id", "top_country", "estimated_installs",
 
 class StopBatch(RuntimeError):
     """Stop immediately. Don't print exception body or auth data."""
+
+class FreeQuotaStop(RuntimeError):
+    """A request was prevented before touching the provider."""
+
+
+class QuotaGate:
+    """Serialize all free AppGoblin calls within this app process.
+
+    Keep the lock until response headers have been checked. This prevents an
+    overlapping request from starting while the previous one reports zero quota.
+    """
+    def __init__(self, clock=time.monotonic, sleep=time.sleep):
+        self.lock=threading.Lock()
+        self.clock=clock
+        self.sleep=sleep
+        self.last=None
+        self.block_until=0.0
+        self.reason=""
+
+    @contextmanager
+    def request(self):
+        with self.lock:
+            if self.clock()<self.block_until:
+                raise FreeQuotaStop(self.reason)
+            if self.last is not None:
+                self.sleep(max(0,MIN_INTERVAL-(self.clock()-self.last)))
+            self.last=self.clock()
+            yield
+
+    def observe_headers(self, headers):
+        for field in ("X-RateLimit-Remaining-Day","X-RateLimit-Daily-Remaining",
+                      "X-RateLimit-Remaining-Month","X-RateLimit-Monthly-Remaining"):
+            if str(headers.get(field,"")).strip()=="0":
+                delay=86400
+                if "Month" in field:
+                    now=dt.datetime.now(dt.timezone.utc)
+                    first=dt.datetime(now.year+int(now.month==12),1 if now.month==12 else now.month+1,1,tzinfo=dt.timezone.utc)
+                    delay=max(delay,(first-now).total_seconds()+60)
+                self.block_until=max(self.block_until,self.clock()+delay)
+                self.reason="Free quota exhausted; no further requests"
+
+    def observe_error(self, error):
+        if error.code not in (401,402,403,429):
+            return
+        delay=14400
+        retry=error.headers.get("Retry-After") if error.headers else None
+        if retry:
+            try:delay=max(delay,float(retry))
+            except (ValueError,TypeError):
+                try:delay=max(delay,parsedate_to_datetime(retry).timestamp()-time.time())
+                except (ValueError,TypeError,OverflowError):pass
+        self.block_until=max(self.block_until,self.clock()+delay)
+        self.reason=f"HTTP {error.code}; free-access review required"
+
+
+SHARED_GATE=QuotaGate()
+
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -164,11 +224,11 @@ def summarize_history(app_id, payload, today=None):
 
 
 class GeoAPI:
-    def __init__(self, token, opener=None, clock=time.monotonic, sleep=time.sleep):
+    def __init__(self, token, opener=None, clock=time.monotonic, sleep=time.sleep, gate=None):
         if not token or not isinstance(token,str): raise StopBatch("AppGoblin key not configured.")
         self._token=token
         self._opener=opener or urllib.request.build_opener(NoRedirect())
-        self._clock=clock; self._sleep=sleep; self._last=None
+        self._gate=gate or (SHARED_GATE if opener is None else QuotaGate(clock,sleep))
         self.calls=0
         self.exhausted=False
 
@@ -177,30 +237,30 @@ class GeoAPI:
         if bad: raise ValueError(bad)
         if self.exhausted or self.calls>=MAX_REQUESTS:
             raise StopBatch("Free quota/call allowance exhausted.")
-        if self._last is not None:
-            self._sleep(max(0,MIN_INTERVAL-(self._clock()-self._last)))
-        self._last=self._clock()
-        self.calls+=1
         url=f"{BASE}/api/v1/apps/{urllib.parse.quote(app_id,safe='')}/country-metrics-history"
         req=urllib.request.Request(url,headers={"Authorization":"Bearer "+self._token,
             "Accept":"application/json","User-Agent":"PublisherSignalGeo/1.0"})
         try:
-            with self._opener.open(req,timeout=20) as res:
-                # Never follow redirects with authorization header.
-                raw=res.read(8_000_001)
-                if len(raw)>8_000_000: return _empty(app_id,"unavailable","oversized_response")
-                for name in ("X-RateLimit-Remaining-Day","X-RateLimit-Daily-Remaining",
-                             "X-RateLimit-Remaining-Month","X-RateLimit-Monthly-Remaining"):
-                    v=res.headers.get(name)
-                    if v is not None and v.strip()=="0": self.exhausted=True
-                try: payload=json.loads(raw)
-                except (ValueError,UnicodeError): return _empty(app_id,"unavailable","non_json_response")
-        except urllib.error.HTTPError as e:
-            # Never include body/error headers in logs. 404 is a legitimate miss.
-            if e.code==404: return _empty(app_id,"unavailable","not_found")
-            if e.code in (401,402,403,429):
-                raise StopBatch(f"Stopped on HTTP {e.code}; verify account/remaining quota.") from None
-            raise StopBatch(f"Stopped on HTTP {e.code}; no automatic retry.") from None
+            with self._gate.request():
+                self.calls+=1
+                try:
+                    with self._opener.open(req,timeout=20) as res:
+                        self._gate.observe_headers(res.headers)
+                        self.exhausted=self._gate.clock()<self._gate.block_until
+                        raw=res.read(8_000_001)
+                        if len(raw)>8_000_000: return _empty(app_id,"unavailable","oversized_response")
+                        try: payload=json.loads(raw)
+                        except (ValueError,UnicodeError): return _empty(app_id,"unavailable","non_json_response")
+                except urllib.error.HTTPError as e:
+                    self._gate.observe_error(e)
+                    if e.code==404: return _empty(app_id,"unavailable","not_found")
+                    self.exhausted=e.code in (401,402,403,429)
+                    if self.exhausted:
+                        raise StopBatch(f"Stopped on HTTP {e.code}; verify account/remaining quota.") from None
+                    raise StopBatch(f"Stopped on HTTP {e.code}; no automatic retry.") from None
+        except FreeQuotaStop as e:
+            self.exhausted=True
+            raise StopBatch(str(e)) from None
         except (TimeoutError,socket.timeout,urllib.error.URLError,OSError):
             raise StopBatch("Stopped on network failure/timeout; no automatic retry.") from None
         return summarize_history(app_id,payload)

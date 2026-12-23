@@ -20,6 +20,10 @@ class BenchmarkSafety(unittest.TestCase):
     def test_market_status_recognized(self):
         s=extract_summary({"market_status":"REMOVED","app_name":"Old App"},"summary")
         self.assertEqual(s["market_status"],"REMOVED")
+    def test_developer_brand_and_footer_do_not_invent_combat(self):
+        i=store_signals("Battle Studios LLC\n## About this game\nCustomize car gear. Explore open world driving missions.\n## Similar games\nFight battles and upgrade armor.")
+        self.assertTrue(i["product_features"]["driving_missions"])
+        self.assertFalse(i["product_features"]["battle_progression"])
     def test_battle_progression(self):
         self.idn.update(store_signals("In-app purchases. Fight battles, upgrade armor and use potions."))
         d=ranked_suggest(self.idn,[],self.ag)

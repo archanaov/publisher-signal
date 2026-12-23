@@ -2,6 +2,7 @@
 import json
 import os
 import re
+from geo_batch import summarize_history, SHARED_GATE, FreeQuotaStop
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from urllib.error import HTTPError, URLError
@@ -15,6 +16,7 @@ ROUTES = {
     "sdk_scan": "/sdks",
     "weekly_global_estimates": "/global-metrics-history",
     "charts": "/ranks",
+    "country_history": "/country-metrics-history",
 }
 METRIC_FIELDS = {
     "installs": "Store historical installs",
@@ -44,6 +46,12 @@ def signals(store_id, token=None, confirmed=False, retrieve=None):
     retrieve=retrieve or get
     result={"status":"ok","source":url,"summaries":{},"calls":0,"errors":[]}
     for label,suffix in ROUTES.items():
+        if label=="country_history":
+            summary=result["summaries"].get("summary",{})
+            weeks=result["summaries"].get("weekly_global_estimates",{}).get("weeks",[])
+            if not (summary.get("ad_supported") is True or summary.get("metrics",{}).get("Estimated monthly ad revenue (USD)",0)>0
+                    or any(w.get("Weekly Ad Revenue",0)>0 for w in weeks)):
+                continue
         result["calls"]+=1
         try:
             obj=retrieve(store_id,suffix,token)
@@ -55,6 +63,12 @@ def signals(store_id, token=None, confirmed=False, retrieve=None):
             result["status"]="partial" if result["summaries"] else "unavailable"
             if e.code in {401,402,403,429}:
                 break
+        except FreeQuotaStop as e:
+            # A quota stop before network is not an actual provider call.
+            result["calls"]-=1
+            result["errors"].append(f"{label}: {e}")
+            result["status"]="partial" if result["summaries"] else "unavailable"
+            break
         except (URLError, TimeoutError, ValueError):
             result["errors"].append(f"{label}: source unavailable")
             result["status"]="partial" if result["summaries"] else "unavailable"
@@ -62,10 +76,21 @@ def signals(store_id, token=None, confirmed=False, retrieve=None):
     return result
 
 def get(ident,suffix,token):
+    # Only documented eligible GET routes. No top-up or paid route.
+    if suffix not in ROUTES.values():raise ValueError("Unsupported free API route")
     req=Request(f"https://appgoblin.info/api/v1/apps/{quote(ident,safe='')}{suffix}",
                 headers={"Authorization":"Bearer "+token,"Accept":"application/json"},method="GET")
-    with build_opener(NoRedirect()).open(req,timeout=12) as handle:
-        return json.loads(handle.read(1500000))
+    with SHARED_GATE.request():
+        try:
+            with build_opener(NoRedirect()).open(req,timeout=12) as handle:
+                SHARED_GATE.observe_headers(handle.headers)
+                cap=8_000_000 if suffix==ROUTES["country_history"] else 1_500_000
+                raw=handle.read(cap+1)
+                if len(raw)>cap:raise ValueError("Response exceeds byte budget")
+                return json.loads(raw)
+        except HTTPError as e:
+            SHARED_GATE.observe_error(e)
+            raise
 
 def extract_summary(obj,label):
     """Process recognized fields only, never treat a missing field as zero."""
@@ -88,6 +113,11 @@ def extract_summary(obj,label):
                         break
                 if len(row)>1: rows.append(row)
         return {"recognized":bool(rows),"weeks":sorted(rows,key=lambda v:v["Week beginning"],reverse=True)[:10]}
+    if label=="country_history":
+        row=summarize_history("",obj)
+        # Keep only derived comparable-country aggregates, not raw country histories.
+        return {k:row.get(k) for k in ("top_country","estimated_installs","share_of_comparable_tracked_country_installs_pct",
+            "comparable_countries","tracked_countries","missing_countries","window_start","window_end_exclusive","data_as_of","status","reason")}
     if label=="charts":
         accepted={"IN":"India","ID":"Indonesia","VN":"Vietnam","TH":"Thailand",
                   "PH":"Philippines","MY":"Malaysia","JP":"Japan","KR":"South Korea",

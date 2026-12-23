@@ -3,35 +3,196 @@ import re
 MARKETS = ("India", "Brazil", "Indonesia", "Japan", "Mexico", "United States", "Latin America", "South Korea", "Saudi Arabia")
 DEMAND="TapMind brings programmatic demand alongside direct budgets from agencies and brands."
 
+def outreach_context_allowed(text, url):
+    """Do not paste private research-tool findings into outward contact text."""
+    if re.search(r"\b(?:appgoblin|sensor\s*tower|app\s*magic|similarweb|data\s*ai|apptopia|modeled|modelled|estimated)\b",text,re.I):return False
+    return not re.search(r"(?:appgoblin|sensortower|appmagic|similarweb|data\.ai|apptopia)\.",url,re.I)
+
 def clean(s):
     return re.sub(r"\W+"," ",s.casefold()).strip()
 
-def banner_floor_case(case, identity, trend=None, modeled_source=None):
-    """A read, independently matched historical case; no proposed/current placement assertion."""
-    if not (case.get("exact_app") and case.get("monetization") and
-            case.get("read_mode") in {"page text","article extract"} and not case.get("context_only")):
+def implemented_format_evidence(text):
+    """Executed advertising formats only, not suggested/planned placements.
+    Pair a past implementation sentence with its documented UX/yield context.
+    This also admits partner cases describing actual format design without a number.
+    """
+    t=re.sub(r"\s+"," ",text or "")
+    executed=r"(?:integrated|added|implemented|launched|incorporated|activated|activating|leveraged|optimized|optimised|introduced|deployed|enabled|expanded|used|adopted|unlocked)"
+    neg=r"\b(?:plans?|planning|planned|intends?|propos(?:ed|es)|consider(?:ed|s|ing)|explor(?:ed|es|ing)|would|could|will|not|never|without)\b"
+    context=r"\b(?:revenue|yield|eCPMs?|fill rates?|user experience|content flow|content consumption|immersive|seamless|engagement|competition|auction)\b"
+    # Ordering favors the most product-specific implementation in the same case.
+    families=[
+        ("Historical native MREC strategy", r"(?:medium[- ]rectangle\s*(?:\(MREC\))?\s*(?:native\s*)?(?:ad(?:s|vertising)?|format|placements?|units?)|\bMREC\b[^.!?]{0,30}\b(?:native|ads?|format|placements?|units?)\b|native[^.!?]{0,30}\bMREC\b)", "native medium rectangle (MREC) ads"),
+        ("Historical native reel/video strategy", r"(?:native\s+(?:reel[- ]style|video)(?:\s+ads?|\s+ad\s+formats?)?|reel[- ]style\s+(?:native\s+)?ads?)", "native reel-style or native video ads"),
+        ("Historical fullscreen and rewarded strategy", r"(?:interstitials?(?:\s+ad\s+experiences?)?\s*,?\s*(?:and|alongside|plus|&)\s*rewarded(?:\s+video)?\s*(?:ads?|formats?|experiences?)|rewarded(?:\s+video)?\s*(?:ads?|formats?)\s*(?:and|alongside|plus|&)\s*interstitials?)", "interstitial and rewarded ad formats"),
+        ("Historical outstream video strategy", r"(?:outstream\s+(?:video|ads?|video ads?)|video\s+and\s+native\s+demand\s+(?:with|into|in)\s+(?:its |existing |their )?banner\s+supply)", "outstream video and existing display inventory"),
+    ]
+    for angle,fmt,description in families:
+        for m in re.finditer(r"\b"+executed+r"\b[^.!?]{0,155}\b"+fmt+r"\b",t,re.I):
+            # Reject modal/future/negated implementation, but don't let a
+            # neighboring sentence about future formats poison a past action.
+            lead=t[max(0,m.start()-100):m.start()].rsplit(".",1)[-1].rsplit("?",1)[-1].rsplit("!",1)[-1]
+            if re.search(neg,lead,re.I):continue
+            passage=t[max(0,m.start()-320):min(len(t),m.end()+320)]
+            if re.search(context,passage,re.I):
+                if angle=="Historical native reel/video strategy":
+                    description="native reel-style ads" if re.search(r"reel[- ]style",m.group(),re.I) else "native video ads"
+                return angle,description
+    return None
+
+def specific_case_hook(case, app):
+    """Derive one historical, placement-specific opportunity from read evidence.
+    No source title, search snippet or benchmark identity is enough.
+    """
+    if (case.get("context_only") or not case.get("monetization") or
+        case.get("read_mode") not in {"page text","article extract"}):
         return None
-    text=case.get("_text","")
-    action=r"\b(?:tested|adjusted|optimized|optimised|trialled|trialed|experimented with)\b"
-    floors=r"\b(?:floor prices?|price floors?|eCPM floors?|floor settings?)\b"
-    for match in re.finditer(action+r"[^.!?]{0,100}"+floors,text,re.I):
-        lead=text[max(0,match.start()-90):match.start()].rsplit(".",1)[-1]
-        if re.search(r"\b(?:plans?|planning|planned|would|could|will|not|never|considered|proposed)\b",lead,re.I):continue
-        nearby=text[max(0,match.start()-180):match.end()+180]
-        if not (re.search(r"\bbanners?\b",nearby,re.I) and re.search(r"\b(?:ad revenue|advertising yield|eCPM|ad yield|net revenue|fill rates?)\b",nearby,re.I)):continue
-        guard="without interrupting wake-up tasks" if identity.get("product_features",{}).get("alarm_utility") else "without increasing ad frequency"
-        subject=case.get("scope") or identity["app"]
-        hook=f"I read about {subject}'s earlier work testing floor prices on banner ads."
-        why="A read historical case documents banner floor-price testing. No current placement, floor or yield is established."
-        sources=[identity.get("source")]
-        if trend and trend.get("actives") is not None and trend.get("ad_rev") is not None and trend["actives"]>-.95 and trend["ad_rev"]-trend["actives"]<=-.15:
-            why+=f" Internally modeled ad revenue per active-user proxy changed {((1+trend['ad_rev'])/(1+trend['actives'])-1):+.0%}; this suggests a qualification question, not verified publisher analytics."
-            sources.append(modeled_source)
-        q=f"If those banners are still active, could TapMind add bid competition to improve yield {guard}?"
-        return _option("Historical banner floor testing",103,why,hook+" "+q+" Open to a quick 15-minute call?",case["source"],extra=tuple(sources))
+    t=case.get("_text","")
+    if not t:return None
+    # A publisher-scoped case may inform a portfolio discussion only when
+    # the collector independently established that the source names this
+    # publisher/brand and states a completed ad format strategy. Never map it
+    # to the target app's live placements or numeric results.
+    implemented=implemented_format_evidence(t)
+    if implemented and (case.get("exact_app") or case.get("verified_format_scope")):
+        angle,description=implemented
+        subject=app if case.get("exact_app") else case.get("scope",app)
+        scope_note="the app" if case.get("exact_app") else "the publisher or portfolio, not the target app in isolation"
+        portfolio=not case.get("exact_app") and bool(re.search(r"\b(?:app|apps|application|game|gaming|mobile)\s+portfolio\b",t,re.I))
+        hook=f"I read the earlier case on {subject}'s use of {description}"+(" across its portfolio." if portfolio else ".")
+        if angle=="Historical native MREC strategy":
+            hook=f"I saw {subject}'s earlier native MREC integration"+(" across its portfolio." if portfolio else ".")
+        why=f"The verified historical case documents implemented {description} for {scope_note}. Current placements, mediation and outcomes are unverified."
+        opener=hook+" If those formats are still active, could more relevant ad demand improve their yield without increasing ad frequency? Open to a quick 15-minute call?"
+        return angle,why,opener,hook
+    # Avoid claiming an intervention is still live. Each observation is
+    # historical, and all proposed benefits are questions or hypotheses.
+    patterns=[
+        ("Historical managed header-bidding migration",
+         r"\b(?:migrated|transitioned|launched|switched|moved)\b[^.!?]{0,150}\b(?:Prebid(?: Server)?|header bidding|Google Ad Manager|GAM)\b",
+         r"\b(?:managed Prebid|Prebid Server|bidder onboarding|SDK maintenance|engineering team|SDK vendor|server.to.server)\b",
+         "modernizing header bidding and reducing operational complexity",
+         "if that setup is still running, could additional compatible demand improve yield without creating more maintenance?"),
+        ("Historical banner floor testing",
+         r"\b(?:tested|testing|optimized|optimised|adjusted|experimented with|trialled|trialed)\b[^.!?]{0,100}\b(?:floor prices?|price floors?|eCPM floors?|floor settings?)\b",
+         r"\bbanners?\b",
+         "testing floor prices on banner ads",
+         "could added bidder competition improve net banner yield without changing ad frequency?"),
+        ("Historical controlled ad rollout",
+         r"\b(?:A/?B test(?:ing)?|split test(?:ing)?|test(?:ed|ing))\b[^.!?]{0,110}\b(?:small (?:user )?groups?|cohorts?|placements?|ad experiences?)\b",
+         r"\b(?:brand safety|brand integrity|retention|engagement|ad quality|user experience|customer trust)\b",
+         "testing ad placements in controlled groups while protecting brand trust",
+         "could additional relevant demand improve eligible ad yield without affecting core user tasks?"),
+        ("Historical banner placement optimization",
+         r"\b(?:optimized|optimised|adjusted|adjusting|optimizing|optimising|redesigned|relocated|changed)\b[^.!?]{0,70}\b(?:banner ads?|banner ad placements?|banner location|banner ad location)\b",
+         r"\b(?:ad revenue|revenue|ad yield|eCPMs?|user experience|engagement|retention)\b",
+         "optimizing existing banner ad placements",
+         "could more competitive demand improve yield while preserving the layout and ad frequency?"),
+        ("Historical native-in-banner auction strategy",
+         r"\b(?:introduced|added|enabled|integrated|incorporated|brought)\s+native (?:ad |advertiser )?demand\s+(?:to|into|in|for)\s+(?:the |existing |their |its )?banner (?:ad )?(?:slots?|placements?|inventory|units?)\b",
+         r"auction|bidding|mediat|competition|eCPM|ad revenue",
+         "bringing native demand into banner placements",
+         "could extra demand improve yield from that inventory without increasing ad density?"),
+        ("Historical content video monetization strategy",
+         r"\b(?:introduced|added|implemented|launched|integrated|supported)\b[^.!?]{0,100}\b(?:pre[- ]roll|in[- ]stream) (?:video )?(?:ad|advertising|inventory|units?)\w*|\b(?:video|news|editorial) content\s+supported by\s+(?:pre[- ]roll|in[- ]stream) (?:video )?ads?\b",
+         r"ad revenue|eCPM|monetiz|user experience|ad placements?",
+         "monetizing video content with in-stream or pre-roll ads",
+         "could more relevant video advertiser demand improve yield without adding interruptions?"),
+        ("Historical rewarded content unlock strategy",
+         r"rewarded (?:video )?ads?\s+(?:allowed|enabled|let|gave)\b[\s\S]{0,150}\bunlock\b",
+         r"episodes?|shorts|chapters?|content|video",
+         "using rewarded ads to let viewers unlock content",
+         "could additional demand improve rewarded yield while preserving the value of each unlock?"),
+        ("Historical rewarded non-payer strategy",
+         r"rewarded(?: video)? ads?|rewarded placements?",
+         r"non[- ]pay(?:ers?|ing users|ing players)|nonpaying|free players",
+         "rewarded ads for non-paying players",
+         "could extra advertiser competition improve rewarded yield while preserving purchase conversion?"),
+        ("Historical app-open auction strategy",
+         r"app[- ]open(?: ads?| revenue| format| placements?| mediation| waterfalls?)",
+         r"waterfall|mediat|auction|bidding|eCPM floors?",
+         "app-open ad auctions",
+         "could an additional demand partner improve net yield per app-open request without more impressions?"),
+        ("Historical SDK latency strategy",
+         r"\b(?:ad (?:request )?latency|ad load time|time to load ads|ad loading speed)\b",
+         r"\b(?:SDK|app footprint|technical overhead|match rate|show rate|browsing speed)\b",
+         "reducing ad latency and integration overhead",
+         "could compatible additional demand improve yield without sacrificing the performance you optimized for?"),
+        ("Historical operational auction efficiency",
+         r"\b(?:bidding|waterfall|mediation)\b",
+         r"\b(?:operational (?:costs?|work|effort)| manual testing|time spent managing|time consuming|time-consuming|less time managing|reduced management overhead|operational workload)\b",
+         "improving auction yield while reducing mediation management effort",
+         "could compatible additional demand bring incremental yield without creating more manual work?"),
+        ("Historical SDK efficiency strategy",
+         r"SDK (?:load|footprint|size|bloat)|(?:reduce|reducing|lower|fewer|minimiz\w*)[^.\n]{0,100}SDKs?|lighter[^.\n]{0,70}(?:app|SDK)|memory[- ]intensive",
+         r"mediat|auction|bidding|ad revenue|eCPM",
+         "balancing ad yield with SDK overhead",
+         "could additional demand improve yield without materially increasing integration overhead?"),
+        ("Historical native placement strategy",
+         r"native ads?|native placements?",
+         r"help cent(?:er|re)|settings|content feed|article feed|layout|user experience",
+         "native ad placement and user experience",
+         "could those eligible native impressions earn more without changing the layout?"),
+        ("Historical bidder diversification",
+         r"\b(?:chose|adopted|implemented|integrated|switched|moved|transitioned|introduced|expanded|widened)\b[^.!?]{0,150}\b(?:Prebid(?:[- ]based)?|header[- ]bidding|OpenWrap|bidder pool)\b|\b(?:expanded|broadened|widened|increased)\b[^.!?]{0,85}\b(?:selection|pool|number)\s+of\s+(?:in[- ]app\s+)?(?:bidding partners|bidders|demand partners)\b",
+         r"\b(?:bidders?|bidder competition|transparency|demand sources?|auction|yield|fill rates?|ad revenue)\b",
+         "broadening bidder competition through header bidding",
+         "could differentiated advertiser demand complement your eligible auctions without adding placements?"),
+        ("Historical interstitial yield",
+         r"\b(?:increas(?:ed|e|ing)|improv(?:ed|ement|ing)|uplift|lift|rose|grew)\b[^.!?]{0,100}\b(?:eCPMs?[^.!?]{0,65}interstitial(?: ads?| placements?)?|interstitial(?: ads?| placements?)?[^.!?]{0,65}eCPMs?)\b|\binterstitial(?: ads?| placements?)?[^.!?]{0,50}eCPMs?[^.!?]{0,70}\b(?:increased|improved|rose|grew)\b",
+         r"\b(?:ad network|ad quality|ad experience|mediat|auction|demand|ad revenue)\w*\b",
+         "improving interstitial eCPM with advertiser competition",
+         "if interstitial ads are still part of the experience, could differentiated, brand-appropriate demand improve yield without more ads?"),
+        ("Historical mediation network diversification",
+         r"\b(?:added|adding|integrated|integrating|onboarded|introduced|expanded|diversified)\b[^.!?]{0,90}\b(?:ad networks?|demand partners?|bidding partners?)\b",
+         r"\b(?:mediation|ad revenue|eCPMs?|fill rate|auction|yield|ARPDAU)\b",
+         "diversifying demand partners in mediation",
+         "could an additional compatible advertiser source bring incremental yield without changing the placements?"),
+        ("Historical bidding and waterfall strategy",
+         r"\b(?:integrated|implemented|introduced|combined|transitioned|switched|moved|adopted|tested|deployed|used)\b[^.!?]{0,140}\b(?:in-app bidding|real-time bidding|bidding|waterfall)\b|\b(?:conducted|ran|performed|completed)\b[^.!?]{0,50}\b(?:A/?B test|split test|experiment)\b",
+         r"\b(?:waterfall|bidding|retention|LTV|ARPDAU|ad revenue|subscription)\b",
+         "combining or evolving bidding and waterfall monetization",
+         "could extra compatible demand improve net ad yield while protecting user retention and paid conversion?"),
+    ]
+    for angle, signal, context, description, question in patterns:
+        # Require a nearby pair in the actual case text, rather than joining
+        # unrelated references in navigation, separate product examples, etc.
+        pairs=[(a,b) for a in re.finditer(signal,t,re.I) for b in re.finditer(context,t,re.I)
+               if max(a.start(),b.start())-min(a.end(),b.end())<=360]
+        if angle=="Historical bidding and waterfall strategy":
+            # Both auction methods must be explicitly present in the same
+            # documented passage; a mention of bidding alone is insufficient.
+            pairs=[(a,b) for a,b in pairs if re.search(r"\bbidding\b",t[max(0,min(a.start(),b.start())-240):max(a.end(),b.end())+240],re.I)
+                   and re.search(r"\bwaterfall\b",t[max(0,min(a.start(),b.start())-240):max(a.end(),b.end())+240],re.I)]
+        if angle in {"Historical banner floor testing","Historical bidder diversification","Historical bidding and waterfall strategy","Historical interstitial yield","Historical mediation network diversification"}:
+            pairs=[(a,b) for a,b in pairs if not re.search(r"\b(?:plans?|planning|would|could|will|not|never)\b",t[max(0,a.start()-75):a.start()].rsplit(".",1)[-1],re.I)]
+        if pairs:
+            if not case.get("exact_app"):
+                # Portfolio-level evidence can still inform a general company
+                # pitch, but cannot identify a placement in the target app.
+                continue
+            subject=app if case.get("exact_app") else case.get("scope",app)
+            if angle=="Historical native placement strategy" and any(re.search(r"help cent(?:er|re)",b.group(),re.I) for a,b in pairs):
+                description="native ads in the Help Center"
+            hook=f"I read about {subject}'s earlier work on {description}."
+            if angle=="Historical banner floor testing":
+                hook=f"I saw the earlier case on {subject} testing floor prices on banner ads."
+            elif angle=="Historical bidder diversification":
+                hook=f"I read how {subject} earlier broadened bidder competition through header bidding."
+            elif angle=="Historical bidding and waterfall strategy":
+                hook=f"I saw {subject}'s earlier bidding and waterfall work."
+            elif angle=="Historical controlled ad rollout":
+                hook=f"I saw how {subject} earlier tested ads in controlled groups to protect brand trust."
+            elif angle=="Historical banner placement optimization":
+                hook=f"I read how {subject} earlier optimized banner ad placements."
+            if angle=="Historical app-open auction strategy" and re.search(r"\bdoubl(?:ed|es|ing)\b.{0,90}app[- ]open (?:ad )?revenue|app[- ]open (?:ad )?revenue.{0,90}\bdoubl(?:ed|es|ing)\b",case.get("title",""),re.I) and re.search(r"\bdoubl(?:ed|es|ing)\b.{0,100}app[- ]open (?:ad )?revenue|app[- ]open (?:ad )?revenue.{0,100}\bdoubl(?:ed|es|ing)\b",t,re.I|re.S):
+                hook=f"I read the earlier AdMob case on how {subject} doubled app-open revenue." if "admob.google.com" in case.get("source","") else f"I read the earlier partner case on how {subject} doubled app-open revenue."
+            why=f"A read historical case describes {description}; this does not establish the current stack or placement performance."
+            return angle,why,hook+" "+question[:1].upper()+question[1:]+" Open to a quick 15-minute call?",hook
     return None
 
 def case_hook(case):
+    if case.get("context_only") or case.get("read_mode") in {"search preview","search preview only"}:return None
     content=case["_text"]
     scope = case["scope"]
     monetization=case["monetization"]
@@ -51,7 +212,7 @@ def case_hook(case):
         if paired:
             return ("Regional yield",f"The partner case study describes {fmt} and mentions {market}. It is historical, and the source may discuss formats and markets in aggregate.",f"I saw the work {scope} did on ad monetization across markets. If {market} is still a priority, I’d be interested in where extra demand could lift yield on placements like {fmt} without increasing ad frequency. {DEMAND} Would you be open to 15 minutes to compare where we could improve fill and net revenue per request?")
         if re.search(r"mediat|bidding|auction|fill rates?|admob|ad demand",content,re.I):
-            return ("Improve auction yield",f"A partner case study reported historical monetization results for {scope}. It does not establish the live stack.",f"I read how {scope} improved fill by bringing more competition to markets where demand was thin. I’d be curious where that still matters today. {DEMAND} Would you be open to 15 minutes to compare where we could add demand you don’t already see?" if re.search(r"underserved|less mature|low.fill|demand was",content,re.I) else f"I saw the earlier work {scope} did on auction yield. Is there a market where getting more bids on the requests you already have would matter more than raising floors? {DEMAND} Open to 15 minutes to compare?")
+            return ("Improve auction yield",f"A partner case study reported historical monetization results for {scope}. It does not establish the live stack.",f"I read about {scope}'s earlier work on auction yield in markets where demand was thin. I’d be curious where extra competition could help today. {DEMAND} Would you be open to 15 minutes to compare where we could add demand you don’t already see?" if re.search(r"underserved|less mature|low.fill|demand was",content,re.I) else f"I saw the earlier work {scope} did on auction yield. Is there a market where getting more bids on the requests you already have would matter more than raising floors? {DEMAND} Open to 15 minutes to compare?")
     if acquisition:
         if re.search(r"reengag|lapsed|former players|redownload",content,re.I):
             return ("Returning-player payback","The source documents re-acquisition, not in-app ad performance. Better ad yield is a proposed opportunity, not a finding.",f"I liked how {scope} used acquisition campaigns to bring former players back. Once those players return, could their existing ad impressions do more to cover the cost of winning them back? {DEMAND} Open to 15 minutes to see where that might make sense?")
@@ -119,6 +280,10 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
     chunks=re.split(r"\s+[-–—|]\s+",app.strip())
     if len(chunks)>1 and re.search(r"\b(?:Google Play|App Store)\b",chunks[-1],re.I):
         app=" - ".join(chunks[:-1])
+    elif len(chunks)==2 and len(chunks[0].strip())>=5 and re.search(r"\b(?:alarm clock|sleep tracker|short dramas?|photo editor|video editor|free tools|daily puzzles?|word games?|mobile app|weather forecast)\b",chunks[1],re.I):
+        # Keep exact store title in the report; use a concise branded name
+        # only when the suffix is a category descriptor, not a game sequel.
+        app=chunks[0].strip()
     if "™" in app:app=app.split("™")[0].strip()
     if "®" in app:app=app.split("®")[0].strip()
     if ":" in app and len(app.split(":",1)[0].strip())>=4:
@@ -157,7 +322,13 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
     features=identity.get("product_features",{})
     options=[]
     for case in evidence:
-        if case.get("context_only"):
+        if case.get("context_only") or case.get("read_mode") in {"search preview","search preview only"}:
+            continue
+        if case.get("historical_ad_design")=="rewarded_opt_in" and case.get("exact_app") and case.get("read_mode") in {"page text","article extract"}:
+            options.append(_option("Historical opt-in rewarded ad design",92,
+                "A publisher-authored article documents the earlier opt-in rewarded format design. It does not establish active placements, current ads or measured yield.",
+                f"I read how {app} designed rewarded videos around player choice. If that format is still part of your strategy, TapMind could improve bid competition without compromising that opt-in experience. Open to a quick 15-minute call?",
+                case["source"],"evidence_based" if ad else "qualification",extra=(base,)))
             continue
         # The user's outreach is exclusively ad monetization; sponsorship evidence
         # is background only and cannot produce a sponsorship or brand deal pitch.
@@ -166,12 +337,36 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
             options.append(_option("Segmented LiveOps: monetize non-payers",94 if growth else 90,
                  "A read, exact-app case study describes player segments by paying status and personalized offers. These are IAP/LiveOps outcomes, not proof of an ad-revenue issue."+
                  (" AppGoblin also models recent install growth." if growth else ""),
-                 f"I read how {app} segments offers for paying and non-paying players. "+("" if growth else "")+
+                 f"I read about {app}'s earlier work on offers for paying and non-paying players. "+
                  "I'd love to explore ad yield from non-payers without affecting your LiveOps offers. Open to a quick call?",case["source"],extra=(ag,base)))
         if case.get("commercial_offer") or case.get("business_report") or case.get("news_lead") or case.get("liveops_signal") or case.get("product_doc"):
             continue
-        specific=banner_floor_case(case,identity,tr,ag)
-        if specific:options.append(specific)
+        specific=specific_case_hook(case,app)
+        if specific:
+            angle,why,opener,hook=specific
+            from datetime import date
+            try:
+                age_days=(date.today()-date.fromisoformat(case.get("date") or "")).days
+            except (TypeError, ValueError):
+                age_days=None
+            # Historical cases remain useful, but recent verified business
+            # developments and exact current placement evidence can supersede.
+            score=99 if age_days is not None and 0<=age_days<=730 else 94
+            if not case.get("exact_app") and case.get("verified_format_scope"):
+                # A verified portfolio or brand strategy is preferable to a
+                # generic fallback but must not displace stronger exact-app
+                # and current recorded evidence purely on age.
+                score=96 if age_days is not None and 0<=age_days<=730 else 92
+            if angle=="Historical native reel/video strategy" and age_days is None:
+                score=97 if case.get("exact_app") else 95
+            if angle=="Historical managed header-bidding migration" and re.search(
+                    r"\b(?:from|through|during|in)\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)(?:[^.!?]{0,70})\b"+str(date.today().year)+r"\b",case.get("_text",""),re.I):
+                # Explicit time period in the case, not a guessed publication date.
+                score=98 if score==94 else score
+            opt=_option(angle,score,why,opener,case["source"],extra=(base,ag if report.get("summaries") else None))
+            opt["case_hook"]=hook
+            opt["case_exact_app"]=bool(case.get("exact_app"))
+            options.append(opt)
         idea=case_hook(case)
         if idea and (ad or case["monetization"]):
             score=(72 if case["monetization"] else 50)+(10 if case["exact_app"] else 0)+(3 if case["date"] else 0)
@@ -200,11 +395,11 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
             guard=" and keep an eye on purchase conversion" if paid or may_hybrid else ""
             options.append(_option("Earn more from growing usage",86,
               f"AppGoblin modeled weekly active use up {act:.0%} versus modeled ad revenue {rev:+.0%}, four complete weeks versus four through {tr['through']}. That suggests a question, not proof of a yield gap.",
-              f"Is ad revenue per active user keeping pace with engagement in {app}? TapMind can bring more regional agency and programmatic demand to compete for your existing impressions. Open to 15 minutes to compare net revenue per request{guard}?",ag,extra=(base,)))
+              f"Is improving ad revenue per active user a priority for {app}, while preserving the existing user experience? TapMind can bring more regional agency and programmatic demand to compete for your existing impressions. Open to 15 minutes to compare net revenue per request{guard}?",ag,extra=(base,)))
     if ad and tr and tr["installs"] is not None and tr["installs"]>=.18:
         options.append(_option("Monetize recent install growth",69,
           f"AppGoblin modeled installs up {tr['installs']:.0%} in four complete weeks versus the previous four. This is a growth clue, not measured payback or country traffic.",
-          f"If new-user growth is a priority for {app} and you monetize those users through ads, would it be useful to compare what each existing ad request earns in the markets you’re growing in? TapMind brings regional advertiser demand alongside programmatic bids, without needing more ad slots. Open to 15 minutes?",ag,extra=(base,)))
+          f"If growing {app}'s user base is a priority, would it be useful to compare how much each eligible existing ad request earns? TapMind brings regional advertiser demand alongside programmatic bids, without needing more ad slots. Open to 15 minutes?",ag,extra=(base,)))
     # Compare business economics, rather than treating all detected SDKs as live.
     ad_usd=metrics.get("Estimated monthly ad revenue (USD)")
     iap_usd=metrics.get("Estimated monthly IAP revenue (USD)")
@@ -231,7 +426,7 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
         elif stunt:
             hook=f"I noticed {app}'s update adds stunt levels."
         else:
-            hook=f"With the driving missions in {app},"
+            hook=f"Given the driving missions in {app},"
         body=("TapMind could help improve ad yield through extra demand and a lightweight adapter without interrupting gameplay."
               if release or stunt else "TapMind could bring additional direct and programmatic demand to improve ad yield without interrupting driving sessions.")
         opening=f"{hook} {body} Open to a quick 15-minute call?"
@@ -242,13 +437,17 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
           " Extra demand and lightweight integration are proposed; live ad placements are unconfirmed.",opening,base,extra=(ag,)))
     elif ad and established:
         context=("Game progression" if features.get("merge_puzzles") else "The existing product experience")
-        hook=f"For {app}, I'd look at earning more from eligible existing ad opportunities."
+        hook=f"For {app}, I'd look at whether eligible ad opportunities could earn more without additional interruptions."
         if features.get("performance_update"):
             hook=f"I noticed {app}'s update emphasizes performance. I'd prioritize yield without extra integration overhead."
         options.append(_option("Established audience: incremental yield",88 if features.get("performance_update") else 82,
           f"AppGoblin estimates {mau:,.0f} MAU and {monthly:,.0f} monthly installs, so established-audience economics merit attention. This does not prove retention or a monetization gap. {context} should be protected.",
           f"{hook} TapMind can bring additional direct and programmatic demand. Open to a quick call?",ag,extra=(base,)))
-    if ad and features.get("battle_progression") and (paid or may_hybrid):
+    if ad and features.get("driving_missions") and not established:
+        options.append(_option("Driving gameplay: protect driving sessions",90,
+            "The exact listing describes driving, racing or vehicle gameplay in missions/free-roam/open-world context. Current ad slots are unverified.",
+            f"Given {app}'s driving gameplay, could eligible ad inventory earn more without interrupting driving sessions? Open to a quick chat?",base,extra=(ag,)))
+    if ad and features.get("battle_progression") and (paid or may_hybrid) and not (features.get("driving_missions") and identity.get("category")=="GAME_RACING"):
         options.append(_option("Battle progression: protect in-game purchases",89,
           "The exact game listing describes combat progression, gear or armor/potions. A purchase component is disclosed or modeled. A post-battle ad opportunity is a proposal, not a verified placement.",
           f"I noticed {app} builds progression around battles and gear. Could TapMind help improve yield on existing ads outside combat without affecting purchases? Open to a quick 15-minute call?",base,extra=(ag,)))
@@ -260,14 +459,14 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
     if ad and revenue_share is not None and revenue_share>=.55 and iap_usd>0 and features.get("merge_puzzles") and (ongoing or growth_flat):
         options.append(_option("Merge progression: preserve purchase conversion",85,
           f"AppGoblin models {revenue_share:.0%} of the combined ad and IAP revenue as ads. The exact listing describes a merge/puzzle or story mechanic. No current rewarded placement or conversion data is verified.",
-          f"Given {app}'s merge progression, if ads and purchases both matter, I'd love to explore how TapMind could improve ad yield without disrupting the game's progression or purchase experience. Open to a quick chat?",base,extra=(ag,)))
+          f"Given {app}'s merge progression, if ads and purchases are both part of your strategy, I'd love to explore how TapMind could improve ad yield without disrupting the game's progression or purchase experience. Open to a quick chat?",base,extra=(ag,)))
     if ad and revenue_share is not None and revenue_share>=.55 and iap_usd>0 and (ongoing or growth_flat):
         options.append(_option("Improve yield per player while protecting purchases",80,
             f"AppGoblin models ads as {revenue_share:.0%} of combined monthly ad and IAP revenue. "+
             ("Complete-week installs are broadly stable. " if growth_flat else
              "Weekly and monthly install estimates show continuing acquisition; they do not establish a growth rate. ")+
             "The hybrid model supports a yield-per-player conversation rather than adding ads. Actual revenue split and live formats require confirmation.",
-            f"If ads and purchases are both important for {app}, I'd love to explore getting more ad revenue per player without compromising purchase conversion. TapMind brings additional direct and programmatic demand. Open to 15 minutes?",
+            f"If ads and purchases are both part of {app}'s strategy, I'd love to explore getting more ad revenue per player without compromising purchase conversion. TapMind brings additional direct and programmatic demand. Open to 15 minutes?",
             ag,extra=(base,)))
     if ad and tr and tr["actives"] is not None and tr["ad_rev"] is not None:
         a,r=tr["actives"],tr["ad_rev"]
@@ -275,7 +474,7 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
             if not (a>=.12 and r-a<=-.15):
                 options.append(_option("Improve modeled ad yield per active user",85,
                     f"Over four complete weeks through {tr['through']}, modeled ad revenue per weekly-active-user proxy fell {1-(1+r)/(1+a):.0%}. Active-user change {a:+.0%}; modeled ad revenue change {r:+.0%}. This is not measured ARPDAU or proof of a fill issue.",
-                    f"How is ad revenue per active user trending in {app} relative to engagement? TapMind could add advertiser demand to improve yield per player without more ads. Open to a quick call?",ag,extra=(base,)))
+                    f"Is improving ad revenue per active user a priority for {app} right now? TapMind could add advertiser demand to improve yield per player without more ads. Open to a quick call?",ag,extra=(base,)))
     detected_count=summaries.get("sdk_scan",{}).get("ad_vendor_count")
     review_flags=identity.get("review_keywords",[])
     rating_decline=bool(tr and tr["rating"] is not None and tr["rating"]<=-.05)
@@ -285,12 +484,12 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
           (f"Listing review text mentions {', '.join(review_flags)}. " if review_flags else "")+
           ("Average rating was lower across the recent four complete weeks. " if rating_decline else "")+
           "Neither SDK presence nor ratings/review text identifies a performance cause or live stack.",
-          f"With {app}'s broad ad-tech footprint, I'd prioritize incremental yield while keeping integration overhead low. TapMind's lightweight custom adapter can add direct and programmatic demand. Open to comparing net yield and load time?",ag,extra=(base,)))
+          f"If keeping integration overhead low matters for {app}, I'd prioritize net ad yield alongside load time. TapMind's lightweight custom adapter can add direct and programmatic demand. Open to comparing net yield and load time?",ag,extra=(base,)))
     if ad and revenue_share is not None and revenue_share>=.85 and not paid and iap_usd==0:
         options.append(_option("Ad-led revenue efficiency",73,
             f"AppGoblin models {revenue_share:.0%} of combined ad and IAP revenue from ads. This is not verified publisher revenue; subscriptions and other income may be unknown.",
             f"If advertising is a key revenue source for {app}, I'd love to explore how TapMind's advertiser and programmatic demand could improve fill and revenue per active user without adding placements. Open to a quick chat?",ag,extra=(base,)))
-    payback=next((c for c in evidence if not c.get("context_only") and c.get("acquisition")
+    payback=next((c for c in evidence if not c.get("context_only") and c.get("read_mode") not in {"search preview","search preview only"} and c.get("acquisition")
                   and (c.get("exact_app") or clean(c.get("scope",""))==clean(app))
                   and re.search(r"payback|recoup|paid back|\broas\b", c.get("_text",""),re.I)),None)
     if ad and admob and payback:
@@ -303,16 +502,27 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
           f"If AdMob is still the live setup for {app}, is there an existing placement where an extra waterfall partner could bring bids you don’t already get? TapMind can bring Asian agency and brand budgets alongside programmatic demand using a lightweight custom adapter. Open to 15 minutes to compare net revenue per request and load time?",ag,extra=(base,)))
     regional={"India","Indonesia","Vietnam","Thailand","Philippines","Malaysia"}
     rank=(summaries.get("charts",{}).get("markets") or {})
+    # A recent, aligned install estimate is a distinct signal from chart rank.
+    geo=summaries.get("country_history",{}) or {}
+    market={"IN":"India","ID":"Indonesia","VN":"Vietnam","TH":"Thailand","PH":"Philippines","MY":"Malaysia"}.get(geo.get("top_country"))
+    share=geo.get("share_of_comparable_tracked_country_installs_pct")
+    count=geo.get("estimated_installs")
+    if (ad and market and geo.get("status")=="estimated" and
+        geo.get("comparable_countries",0)>=3 and type(share) in (float,int) and 20<=share<=100 and
+        type(count) in (float,int) and count>=500):
+        options.append(_option("Regional demand matched to recent estimated installs",90,
+            f"AppGoblin estimates {market} accounts for {share:.0f}% of installs among comparable tracked countries, {geo.get('window_start')} to {geo.get('window_end_exclusive')} (exclusive). This is not traffic share, user activity or impressions.",
+            f"Is {market} a priority market for {app}'s ad monetization? If so, TapMind could bring demand from Asian agencies and brands alongside your existing partners. Would you be open to a quick 15-minute call to compare net yield for those users?",ag,extra=(base,)))
     ranked_regions=[(market,pos) for market,pos in rank.items() if market in regional and pos<=30]
     if ad and ranked_regions:
         market,pos=min(ranked_regions,key=lambda x:(x[1],x[0]))
-        corroboration=next((c for c in evidence if not c.get("context_only") and c.get("monetization")
+        corroboration=next((c for c in evidence if not c.get("context_only") and c.get("read_mode") not in {"search preview","search preview only"} and c.get("monetization")
                             and c.get("source") and not c.get("exact_app")),None)
         context="I also saw your earlier work on ad yield. " if corroboration else ""
         options.append(_option("Regional demand where the app has charted",76+(3 if corroboration else 0),
           f"AppGoblin reports a historical best chart position of {pos} in {market}. That establishes chart visibility only; audience share, ad traffic and placement-level fill remain unknown." +
           (" A separate publisher case gives historical context, not evidence about this market." if corroboration else ""),
-          f"{context}If {market} is still a priority for in-app ads, TapMind could bring demand from regional agencies and brands alongside programmatic bids. Open to 15 minutes to compare where we can add bids you don’t already see?",ag,
+          f"{context}If {market} is a priority for in-app ads, TapMind could bring demand from regional agencies and brands alongside programmatic bids. Open to 15 minutes to compare where we can add bids you don’t already see?",ag,
           extra=(base,corroboration["source"]) if corroboration else (base,)))
     features=identity.get("product_features",{})
     if ad and features.get("immersive_game"):
@@ -330,6 +540,34 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
           "The listing describes news/editorial content and video. Existing video ad placements and commercial rights require verification.",
           f"I noticed {app} brings editorial content and video together. Is there an opportunity to earn more from ad-supported browsing and video without interrupting readers? TapMind could introduce additional direct and programmatic demand for eligible existing placements. Open to a quick chat?",
           base,extra=(ag,) if modeled_ads or provider_ads else ()))
+    # Product-context candidates when there is no stronger case/placement.
+    # Each uses a store-documented feature, and the opportunity is a question
+    # about eligible existing inventory, never a claimed placement or flaw.
+    product_routes=(
+        ("episodic_audio","Audio series: protect listening flow","serialized audio and listening","existing ad opportunities between listening sessions, if you have them","without interrupting playback"),
+        ("episodic_video","Short-form drama: protect episode viewing","bite-sized drama or film episodes","eligible existing video or rewarded inventory","without adding episode interruptions or weakening paid access"),
+        ("alarm_utility","Alarm utility: protect wake-up experience","alarm and wake-up features","eligible existing ads outside the wake-up flow","without disrupting alarm dismissal or wake-up tasks"),
+        ("transport_live_status","Transport utility: protect live status","live transit status","eligible existing browsing and timetable ads","without delaying live status or navigation"),
+        ("document_editing","Document utility: protect editing flow","document editing and office tools","eligible existing free-tier ads outside editing or exporting","without disrupting document work or paid plans"),
+        ("weather_alerts","Weather utility: protect time-sensitive information","forecasts and weather alerts","eligible ads outside urgent weather information","without slowing forecasts or obscuring alerts"),
+        ("live_scores","Sports updates: protect live-score experience","live score or match updates","eligible existing match-centre or browsing inventory","without slowing live scores"),
+        ("vpn_connection","Connectivity utility: preserve connection flow","VPN or secure connection features","eligible existing non-connection-critical ad placements","without slowing connection or disrupting the core service"),
+        ("call_identity","Caller ID: preserve call experience","caller ID and call-management features","eligible existing non-call-critical ad placements","without interrupting calls"),
+        ("image_makeover","AI image tools: protect creation flow","AI makeover or face-editing tools","eligible existing ads outside image generation","without interrupting creation or using face data for ad targeting"),
+        ("timed_cooking_game","Cooking games: protect timed gameplay","cooking and serving gameplay","existing between-level ad opportunities, if present","without interrupting gameplay or paid progression"),
+        ("daily_games","Daily puzzles: protect repeat play","daily games or puzzles","eligible existing ads around completed puzzles","without interrupting play"),
+        ("photo_tools","Photo tools: preserve editing and browsing flow","photo or gallery tools","eligible ads outside core editing or recovery actions","without interrupting users' work"),
+        ("health_tracking","Health utility: contextual ad yield","health or wellness tracking","eligible contextual ad inventory","without relying on sensitive health data or interrupting logging"),
+    )
+    if ad:
+        for feature,angle,observed,target,protection in product_routes:
+            if not features.get(feature):continue
+            signal="The verified listing or linked product page documents "+observed+". The format is a proposed discussion, not a detected placement."
+            if established:
+                signal+=f" AppGoblin estimates {mau:,.0f} monthly active users; this is modeled and not a traffic or placement measurement."
+            options.append(_option(angle,89 if established else 79,signal,
+                f"I noticed {app} focuses on {observed}. Could TapMind help improve yield from {target}, {protection}? Open to a quick 15-minute call?",
+                identity.get("website_feature_source") or base,extra=(base,ag if established else None)))
     if ad and (paid or may_hybrid):
         options.append(_option("Protect purchases while improving ad yield",61,
           "The store discloses ads and in-app purchases." if paid and store_ads else "Purchase features are disclosed or modeled, and AppGoblin indicates advertising; actual ad and purchase revenue mix is unverified.",
@@ -357,7 +595,7 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
     if (modeled_ads or provider_ads) and not store_ads:
         options.append(_option("Improve modeled ad yield",58,
           "AppGoblin indicates advertising; this is not publisher-reported performance. Confirm the actual formats and setup.",
-          f"If {app} currently earns from ads, would you be open to a 15-minute call to explore where TapMind's direct and programmatic demand could improve yield?",
+          f"If {app} currently monetizes through ads, would you be open to a 15-minute call to explore where TapMind's direct and programmatic demand could improve yield?",
           ag,extra=(base,)))
     if not options:
         modeled_audience=bool(metrics.get("Estimated monthly active users") or metrics.get("Estimated weekly installs"))
@@ -374,6 +612,23 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
     recent_reports=sorted((c for c in evidence if c.get("business_report") and not c.get("context_only")
                            and c.get("business_signal") and c.get("source")),
                           key=lambda c:c.get("date") or "",reverse=True)
+    if not ad and recent_reports:
+        case=recent_reports[0]
+        direction={"advertising_growth":"growth in advertising revenue","advertising_pressure":"softer advertising revenue",
+                   "programmatic_pressure":"pressure on programmatic volume","advertising_priority":"strength in advertising"}.get(case.get("business_signal"))
+        if direction:
+            segment=case.get("signal_segment")
+            scope=f" in the {segment}" if segment else ""
+            change=case.get("reported_change")
+            if change and change.get("basis") in {"year-over-year","quarter-over-quarter"}:
+                direction=f"a {change['percent']:g}% {change['basis']} {change['direction']} in advertising revenue"
+                if segment=="digital advertising business":
+                    direction=direction.replace("advertising revenue","digital ad revenue");scope=""
+            period=case.get("period") or "recent"
+            options.append(_option("Issuer advertising context: qualify app inventory",60,
+                 "The issuer report describes advertising at company or segment level. It does not establish that this app currently serves ads.",
+                 f"I noticed your {period} update reported {direction}{scope}. Is improving in-app ad yield for {app} a current priority? TapMind brings additional direct and programmatic demand. Open to a quick 15-minute call?",
+                 case["source"],"qualification",extra=(base,case.get("ownership_source"))))
     if ad and recent_reports:
         case=recent_reports[0]
         signals={"programmatic_pressure":"called out softer programmatic volume",
@@ -387,6 +642,14 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
               f"The issuer's {period} report specifically describes the original game’s long-term operations. This is business context, not a reported increase in ad revenue or a confirmed live mediation stack.",
               f"I noticed in your {period} update that {app} continues to be a strong long-running title. I'd love to explore how TapMind's additional direct and programmatic demand could improve ad yield from free players without disrupting the experience or affecting in-game purchases. Would you be open to a quick conversation?",
               case["source"],extra=tuple(x for x in (base,ag if modeled_ads or provider_ads else None,case.get("ownership_source")) if x)))
+        if signal and case.get("reported_change") and case["reported_change"].get("basis") in {"year-over-year","quarter-over-quarter"}:
+            change=case["reported_change"]
+            signal=f"reported a {change['percent']:g}% {change['basis']} {change['direction']} in advertising revenue"
+            if case.get("signal_segment")=="digital advertising business":
+                signal=signal.replace("advertising revenue","digital ad revenue")
+        if signal and case.get("signal_segment") and not (case.get("reported_change") and case["signal_segment"]=="digital advertising business"):
+            segment=case["signal_segment"]
+            signal+=" in the "+segment+("" if segment.endswith("business") else " segment")
         if signal and case.get("signal_window"):
             signal+=" for the "+case["signal_window"]
         if signal:
@@ -395,11 +658,22 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
                 app_context=f"With {app}'s daily games and membership offering, I wonder if there's room to increase what the free audience generates from ads without taking value away from members."
             elif features.get("editorial_video"):
                 app_context=f"With {app}'s editorial and video content, I wonder if there's room to improve yield from eligible in-app ads without interrupting readers."
+            elif identity.get("ad_free_premium_source"):
+                app_context=f"For {app}, I'd focus on improving free-tier ad yield while preserving its ad-free premium experience."
             else:
                 app_context=f"For {app}, I'd be interested in where additional demand could improve yield from existing ad inventory."
             report_score={"programmatic_pressure":94,"advertising_pressure":93,
                          "advertising_growth":88,"advertising_priority":77}.get(case["business_signal"],82)
             if case.get("exact_app"):report_score+=4
+            # A recent, quantified app-brand segment report provides more
+            # specific commercial timing than a generic free/premium model.
+            from datetime import date
+            try:age=(date.today()-date.fromisoformat(case.get("date") or "")).days
+            except (TypeError,ValueError):age=9999
+            brand=clean(app)
+            segment=clean(case.get("signal_segment") or "")
+            if 0<=age<=180 and len(brand)>=5 and f" {brand} " in f" {segment} " and case.get("reported_change"):
+                report_score+=6
             if features.get("daily_games") and features.get("membership"):report_score+=2
             options.append(_option("Publisher earnings context + app ad monetization",report_score,
               f"The issuer ({case.get('scope','publisher')}) {period} report {signal} at the company level. It does not establish this app's revenue or current mediation. The app has advertising evidence; the proposed next step is incremental demand, not a diagnosed app problem.",
@@ -408,6 +682,18 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
     if ad:
         for case in evidence:
             if case.get("context_only") or not case.get("news_signal"):continue
+            if case.get("news_signal") in {"ad_free_benefit_update","ad_free_benefit_announcement"} and case.get("exact_app"):
+                announced=case["news_signal"]=="ad_free_benefit_announcement"
+                age_score=98
+                from datetime import date
+                try:
+                    if (date.today()-date.fromisoformat(case.get("date",""))).days<=90:age_score=100
+                except (TypeError,ValueError):pass
+                options.append(_option("Recent ad-free benefit update",age_score,
+                    "A dated publisher notice documents "+("announced upcoming" if announced else "changed")+" ad-removal benefits for the exact app. Availability, live free-tier formats and impact are unverified.",
+                    f"I noticed {app} recently "+("announced changes to" if announced else "updated")+" its ad-removal benefits. Could TapMind help improve yield from eligible free-user ads without reducing the value of paid ad skips? Open to a quick 15-minute call?",
+                    case["source"],extra=(base,ag if report.get("summaries") else None)))
+                continue
             label={"ad_supported_launch":"announced an ad-supported offering",
                    "programmatic_expansion":"announced an expansion of programmatic advertising",
                    "new_ad_format":"announced a new advertising format"}.get(case["news_signal"])
@@ -422,12 +708,28 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
         if item["angle"] not in {prior["angle"] for prior in distinct}:
             distinct.append(item)
     winner=distinct[0].copy()
+    if tr and winner["angle"] in {"Earn more from growing usage","Improve modeled ad yield per active user","Monetize recent install growth"}:
+        winner["modeled_trend"]=tr
+    # Complement a verified, exact-app historical case with a recent,
+    # substantial model trend only if both describe ad monetization. The
+    # model is not measured ARPDAU, a causal claim, or a guaranteed uplift.
+    if tr and ad and ag and winner.get("case_exact_app") and winner.get("case_hook"):
+        a,r=tr.get("actives"),tr.get("ad_rev")
+        if type(a) in (int,float) and type(r) in (int,float) and a>=-.10 and r<0 and (1+r)/(1+a)-1<=-.20:
+            decline=1-(1+r)/(1+a)
+            winner["case_yield_proxy_decline"]=decline
+            winner["sources"]=list(dict.fromkeys([*winner["sources"],ag]))
+            winner["why"]+=f" AppGoblin models ad revenue per weekly active user down {decline:.0%} over four complete weeks through {tr['through']}; confirm this against publisher analytics."
+            winner["modeled_trend"]=tr
     if identity.get("website_ad_source") or identity.get("website_feature_source") or identity.get("ad_free_premium_source"):
         winner["sources"]=list(dict.fromkeys(x for x in [*winner.get("sources",[]),identity.get("website_ad_source"),identity.get("website_feature_source"),identity.get("ad_free_premium_source")] if x))
     usp_options=rank_usps(identity,report,winner,recipient_focus)
     winner["selected_usp"]=usp_options[0]
     winner["usp_alternatives"]=usp_options[1:]
     winner["linkedin_opener"]=smart_linkedin(winner,app,identity,usp_options[0])
+    if (winner.get("case_hook") or winner["angle"] in {route[1] for route in product_routes}) and usp_options[0].get("line"):
+        ask="Open to a quick 15-minute call?"
+        winner["opener"]=winner["opener"].removesuffix(ask).rstrip()+" "+usp_options[0]["line"]+" "+ask
     # Recipient focus is supplied by the operator. It changes the metric or ask, never facts about the person.
     focus={
         "Product / engineering":"I’d also check load time and stability before suggesting any change.",
@@ -451,19 +753,19 @@ def linkedin_opener(option, app):
         "Improve yield per player while protecting purchases":
             f"For {app}, I see an opportunity to grow ad yield per player while protecting in-app purchases. TapMind brings additional direct and programmatic demand. {cta}",
         "Earn more from growing usage":
-            f"Is ad revenue per active user keeping pace with engagement in {app}? TapMind could bring more demand to improve yield per player. {cta}",
+            f"Is improving ad revenue per active user a priority for {app}? TapMind could bring more demand to improve yield per player. {cta}",
         "Monetize recent install growth":
-            f"If new-user growth is a priority for {app}, TapMind could help improve ad revenue per player through extra demand, without increasing ad frequency. {cta}",
+            f"If growing {app}'s user base is a priority, TapMind could help improve yield from eligible existing ads without increasing ad frequency. {cta}",
         "AdMob waterfall fit":
             f"If AdMob is still the setup for {app}, TapMind could add regional direct and programmatic demand through a lightweight adapter. Would you be open to comparing yield?",
         "Protect purchases while improving ad yield":
-            f"Given {app}'s mix of ads and purchases, I'd love to explore how TapMind could grow yield from free players without affecting purchase conversion. {cta}",
+            f"If ads and purchases are both part of {app}'s strategy, I'd love to explore how TapMind could grow yield from free players without affecting purchase conversion. {cta}",
         "Finance advertiser demand":
             f"For {app}'s finance-focused audience, TapMind could bring additional demand from banks, brokerages and asset managers alongside programmatic demand. {cta}",
         "Improve existing ad yield":
             f"I noticed {app} monetizes through ads. I'd love to explore which format or market could earn more through TapMind's direct and programmatic demand. {cta}",
         "Additional demand and lightweight integration":
-            f"With {app}'s ad-tech footprint, I'd love to explore additional direct and programmatic demand through TapMind's lightweight integration. {cta}",
+            f"For {app}, if minimizing integration overhead is a priority, I'd love to explore additional direct and programmatic demand through TapMind's lightweight integration. {cta}",
         "Monetize free engagement while protecting membership":
             f"I noticed {app} combines daily games with membership. TapMind could help improve ad yield from the free audience without reducing membership value. {cta}",
         "Monetize original content engagement":
@@ -471,7 +773,7 @@ def linkedin_opener(option, app):
         "Grow free-player ad yield while protecting game purchases":
             f"Given {app}'s immersive gameplay, I'd love to explore how TapMind could grow free-player ad yield without disrupting the game experience. {cta}",
         "Improve modeled ad yield":
-            f"If {app} currently earns from ads, I'd love to explore where TapMind's direct and programmatic demand could improve yield. {cta}",
+            f"If {app} currently monetizes through ads, I'd love to explore where TapMind's direct and programmatic demand could improve yield. {cta}",
         "Qualify ad monetization":
             f"Is in-app ad monetization part of {app}'s current strategy? If so, I'd love to explore whether TapMind could bring additional demand. {cta}",
     }
@@ -481,11 +783,13 @@ def linkedin_opener(option, app):
     if angle=="Mature game lifecycle + ad monetization":
         return f"{first}. TapMind could help grow free-player ad yield without disrupting gameplay or purchases. {cta}"
     if angle=="Publisher earnings context + app ad monetization":
+        if "ad-free premium experience" in original:
+            return f"{first}. Could TapMind help improve free-tier ad yield for {app} while preserving the ad-free premium experience? {cta}"
         return f"{first}. I'd love to explore how TapMind's additional demand could improve ad yield for {app}. {cta}"
     if angle=="Yield on a documented placement":
         return f"{first}. TapMind could help that placement earn more without increasing ad frequency. {cta}"
     if angle=="Regional demand where the app has charted":
-        return f"{first}. If that market remains a priority, TapMind could add regional direct and programmatic demand. {cta}"
+        return f"{original.split(' TapMind',1)[0]} TapMind could add regional direct and programmatic demand. {cta}"
     if angle=="Recent monetization development":
         return f"{first}. I'd love to explore how TapMind could improve yield on eligible in-app placements. {cta}"
     if angle=="Regional yield":
@@ -531,12 +835,84 @@ def rank_usps(identity, report, option, recipient_focus=None):
         return [{"key":"qualify","score":0,"why":"No active ads or usable monetization opportunity verified.","line":""}]
     add("Balanced demand",50,"Use the 40/60 mix only when no stronger technical or market-specific capability is supported.",
         "TapMind combines 40% direct advertiser demand with 60% programmatic demand.")
-    if angle=="Historical banner floor testing":
-        add("Banner yield without extra frequency",110,"Historical banner floor testing; current floors are unknown.", "TapMind could add competition to eligible banner requests.")
+    if angle=="Historical managed header-bidding migration":
+        add("Low-overhead demand integration",98,"The case documents a header-bidding or ad-server migration with an operational or engineering objective, not today's stack.",
+            "TapMind could explore compatible demand through your current auction setup while keeping engineering effort low.")
+    elif angle=="Historical SDK latency strategy":
+        add("Lightweight integration and fail-safe",98,"Prior case addresses ad latency and SDK or app-performance overhead; no current latency estimate is inferred.",
+            "TapMind could explore a lightweight integration and built-in fail-safe so additional demand does not compromise performance.")
+    elif angle=="Historical operational auction efficiency":
+        add("Low-overhead demand integration",98,"Earlier case describes bidding/mediation and reducing operational work; current stack not established.",
+            "TapMind could explore compatible advertiser demand while keeping engineering and mediation maintenance effort low.")
+    elif angle=="Historical SDK efficiency strategy":
+        add("Lightweight integration and fail-safe",98,"The case explicitly identifies SDK footprint as an optimization objective.",
+            "TapMind’s lightweight integration and built-in fail-safe are designed to minimize disruption.")
+    elif angle=="Historical rewarded content unlock strategy":
+        add("Rewarded content yield",98,"The earlier case describes viewers choosing rewarded ads to unlock content, not active volume today.",
+            "If those rewarded unlocks are still active, TapMind could add relevant advertiser demand to improve their yield without increasing ad frequency.")
+    elif angle=="Historical rewarded non-payer strategy":
+        add("Purchase-safe yield",98,"Rewarded advertising targeted non-payers in the documented case.",
+            "TapMind could bring additional advertiser competition to rewarded inventory while protecting purchase conversion.")
+    elif angle=="Historical app-open auction strategy":
+        add("App-open auction competition",98,"The case describes app-open auction or waterfall performance.",
+            "TapMind could add competition for eligible app-open requests and improve net yield without more ads.")
+    elif angle=="Historical native-in-banner auction strategy":
+        add("Native and banner auction competition",98,"The case explicitly documents native advertiser demand added to banner slots, not present-day placement availability.",
+            "If those slots are still active, TapMind can add direct and programmatic demand to improve competition without adding ad slots.")
+    elif angle=="Historical content video monetization strategy":
+        add("In-stream video demand",98,"The historical case explicitly documents in-stream or pre-roll inventory; confirm present format and integration.",
+            "TapMind could bring additional video advertiser demand to eligible existing slots without increasing ad frequency.")
+    elif angle=="Historical native MREC strategy":
+        add("Native MREC demand",98,"The historical case documents native medium rectangle advertising, not current placement use.",
+            "If those units still run, TapMind could bring compatible brand, agency and programmatic demand while preserving the content flow.")
+    elif angle=="Historical controlled ad rollout":
+        add("Brand-safe advertiser competition",98,"The previous case documented small-group testing, ad quality and engagement/retention guardrails.",
+            "TapMind could explore compliant, relevant brand, agency and programmatic demand on eligible existing placements while protecting user experience.")
+    elif angle=="Historical banner placement optimization":
+        add("Banner placement yield",98,"The earlier case described banner placement optimization, not proof of the current placement configuration.",
+            "TapMind could bring extra bid competition to eligible banners without increasing ad frequency.")
+    elif angle=="Historical banner floor testing":
+        add("Banner yield without extra frequency",98,"The historical case documents testing banner floor prices. No current floor, fill or eCPM gap is established.",
+            "If those banners still run, TapMind could bring additional bid competition while keeping ad frequency unchanged.")
+    elif angle=="Historical bidder diversification":
+        add("Diversified auction demand",98,"The case describes widening bidder competition; today's partners and auction routes require confirmation.",
+            "TapMind could explore additional brand, agency and programmatic demand through eligible existing auction routes.")
+    elif angle=="Historical interstitial yield":
+        add("Interstitial yield and ad quality",98,"The case documents historical interstitial eCPM improvement; current placement and outcome are unverified.",
+            "If interstitials are still active, TapMind could bring direct, agency and programmatic competition while protecting ad quality and frequency.")
+    elif angle=="Historical mediation network diversification":
+        add("Diversified auction demand",98,"The earlier case reports adding demand partners to diversify mediation; current configuration is not verified.",
+            "TapMind could bring distinct direct, agency and programmatic advertiser demand to eligible existing auctions without adding placements.")
+    elif angle=="Historical bidding and waterfall strategy":
+        add("Compatible auction demand",98,"The case explicitly describes both bidding and waterfall. Current mediation and retention are not verified.",
+            "TapMind could explore compatible extra demand while protecting user retention and paid conversion.")
+    elif angle=="Historical native reel/video strategy":
+        add("Native video demand",98,"The earlier verified case describes native/reel-style video advertisements intended to fit the content flow.",
+            "If those formats are still active, TapMind could bring relevant brand, agency and programmatic demand to improve yield without interrupting the feed.")
+    elif angle=="Historical fullscreen and rewarded strategy":
+        add("Interstitial and rewarded auction yield",98,"The historical case describes full-screen and rewarded formats; current placements are not established.",
+            "If those formats still run, TapMind could bring direct and programmatic demand to improve yield without increasing ad frequency.")
+    elif angle=="Historical outstream video strategy":
+        add("Outstream video and native demand",98,"The earlier case describes video monetization within existing display inventory.",
+            "If that inventory is still active, TapMind could add video advertiser demand without increasing ad density.")
+    elif angle=="Historical native placement strategy":
+        add("Native placement yield",98,"The case documents native ads and a product or placement objective.",
+            "If those native placements are still active, TapMind could bring incremental demand without changing the layout.")
+    if angle in {"Audio series: protect listening flow","Short-form drama: protect episode viewing","Sports updates: protect live-score experience"}:
+        add("Relevant video and brand demand",91,"Content or live sports context makes advertiser and format relevance useful; actual eligible formats must be confirmed.","TapMind could add brand, agency and programmatic demand to eligible existing inventory without increasing ad interruptions.")
+    if angle in {"Weather utility: protect time-sensitive information","Connectivity utility: preserve connection flow","Caller ID: preserve call experience","Photo tools: preserve editing and browsing flow","AI image tools: protect creation flow","Alarm utility: protect wake-up experience","Transport utility: protect live status","Document utility: protect editing flow"}:
+        add("Lightweight integration and fail-safe",94,"The product performs a time-sensitive or performance-dependent task, so minimizing overhead is relevant.","TapMind's lightweight integration and fail-safe are designed to minimize disruption while adding ad demand.")
+    if angle in {"Cooking games: protect timed gameplay","Daily puzzles: protect repeat play","Driving gameplay: protect driving sessions"}:
+        add("Game progression and ad yield",94,"The observed gameplay supports improving eligible inventory around natural breaks, not inserting new interruptions.","TapMind could bring direct and programmatic demand to improve yield without increasing ad frequency.")
+    if angle=="Health utility: contextual ad yield":
+        add("Contextual advertiser fit",94,"Health information can be sensitive; benefit should not depend on targeting sensitive health data.","TapMind could explore relevant contextual advertiser demand on eligible inventory without using sensitive health data.")
+    if angle=="Recent ad-free benefit update":
+        add("Preserve paid ad-removal value",98,"A dated exact-app notice documents changed paid ad-removal benefits.",
+            "TapMind could bring additional demand to eligible free-user ads without reducing the value of paid ad skips.")
     if angle in {"Finance advertiser demand"}:
         add("Financial advertiser verticals",100,"The app is finance-focused; these advertiser categories are a proposed fit.",
             "TapMind brings demand from banks, brokerages and asset managers alongside programmatic bids.")
-    if angle in {"Regional yield","Regional demand where the app has charted"}:
+    if angle in {"Regional yield","Regional demand where the app has charted","Regional demand matched to recent estimated installs"}:
         add("Tier 2/3 market demand",94,"Historical chart or case evidence suggests prioritizing regional yields, not proven traffic.",
             "TapMind brings demand from Asian agencies and brands for Tier 2 and Tier 3 markets.")
     performance=bool(f.get("performance_update") or identity.get("review_keywords") or
@@ -577,13 +953,14 @@ def smart_linkedin(option,app,identity,usp):
     """One specific research observation, one matched USP, one call to action."""
     original=linkedin_opener(option,app)
     angle=option["angle"]
-    if angle=="Historical banner floor testing":
-        return option["opener"]
+    trend=option.get("modeled_trend") or {}
     if usp["key"]=="qualify":
         return original
     f=identity.get("product_features",{})
     # The lead is app- or source-specific. No unsupported live platform assertion.
-    if angle=="Established gameplay audience: yield and performance":
+    if option.get("case_hook"):
+        hook=option["case_hook"]
+    elif angle=="Established gameplay audience: yield and performance":
         if f.get("stunt_update") and f.get("performance_update"):
             hook=f"I noticed the update for {app} adds stunt levels and improves performance."
         elif f.get("performance_update"):
@@ -593,21 +970,38 @@ def smart_linkedin(option,app,identity,usp):
     elif angle=="Established audience: incremental yield":
         hook=f"For {app}, I'd prioritize revenue from existing ad opportunities over increasing frequency."
     elif angle=="Segmented LiveOps: monetize non-payers":
-        hook=f"I read how {app} segments offers for paying and non-paying players. I'd explore improving ad yield from non-payers while protecting those LiveOps offers."
+        hook=f"I read about {app}'s earlier work on offers for paying and non-paying players. I'd explore improving ad yield from non-payers while protecting those LiveOps offers."
+    elif angle=="Driving gameplay: protect driving sessions":
+        hook=f"Given {app}'s driving gameplay, I'd explore ad yield without interrupting driving sessions."
     elif angle=="Battle progression: protect in-game purchases":
         hook=f"I noticed {app} builds progression around battles and gear. I'd explore yield on existing ad placements outside combat."
     elif angle=="Survival defence: improve end-of-run yield":
         hook=f"With {app}'s survival gameplay, I'd focus on existing end-of-run ad opportunities, if you have them, rather than interruptions during defence."
     elif angle=="Merge progression: preserve purchase conversion":
-        hook=f"Given {app}'s merge progression and in-app purchases, I'd focus on growing ad yield without disrupting the player experience."
+        hook=f"Given {app}'s merge progression, if purchases are part of your strategy, I'd focus on growing ad yield without disrupting the player experience."
     elif angle=="Improve yield per player while protecting purchases":
         hook=f"For {app}, I see room to explore more ad yield per player while protecting purchases."
-    elif angle=="Earn more from growing usage":
-        hook=f"Is ad revenue per active user keeping pace with engagement in {app}?"
-    elif angle=="Improve modeled ad yield per active user":
-        hook=f"How is ad revenue per active user trending in {app} relative to engagement?"
-    elif angle=="Monetize recent install growth":
-        hook=f"If new-user growth is a priority for {app}, I'd be interested in how existing ad impressions could earn more."
+    elif angle in {"Earn more from growing usage","Improve modeled ad yield per active user","Monetize recent install growth"}:
+        # Research-tool estimates decide what to ask about, not what to claim.
+        # Use verified store product context when available.
+        guard=next((text for key,text in (
+            ("alarm_utility","without disrupting wake-up tasks"),
+            ("transport_live_status","without delaying live status"),
+            ("call_identity","without interrupting calls"),
+            ("episodic_audio","without interrupting listening"),
+            ("episodic_video","without interrupting episodes"),
+            ("document_editing","without disrupting document editing"),
+            ("driving_missions","without interrupting gameplay"),
+            ("daily_games","without interrupting puzzles"),
+            ("live_scores","without slowing live scores"),
+            ("weather_alerts","without obscuring weather alerts"),
+            ("photo_tools","without interrupting photo tasks"),
+            ("health_tracking","without relying on sensitive health data"),
+        ) if f.get(key)),"without showing users more ads")
+        if angle=="Monetize recent install growth":
+            hook=f"If acquiring new users is a priority for {app}, could eligible ads earn more {guard}?"
+        else:
+            hook=f"Is improving ad revenue per active user for {app} {guard} a priority?"
     elif angle=="AdMob waterfall fit":
         hook=f"I'd like to explore where additional auction competition could improve {app}'s ad yield."
     elif angle=="Finance advertiser demand":
@@ -618,6 +1012,8 @@ def smart_linkedin(option,app,identity,usp):
         hook=f"Given {app}'s immersive gameplay, I'd explore ad yield from free players without interrupting the game."
     elif angle=="Monetize original content engagement":
         hook=f"I noticed {app}'s editorial content and video; I'd focus on ad yield without interrupting readers."
+    elif angle=="Regional demand matched to recent estimated installs":
+        hook=original.split("? ",1)[0]+"?"
     elif angle=="Regional demand where the app has charted":
         hook=original.split(" TapMind",1)[0]
     elif angle=="Regional yield":
@@ -627,18 +1023,49 @@ def smart_linkedin(option,app,identity,usp):
                    "Yield on a documented placement"}:
         hook=original.split(". ",1)[0].rstrip(".")+"."
         if angle=="Publisher earnings context + app ad monetization":
-            hook+=f" I'd love to explore ad yield for {app}."
+            if f.get("call_identity"):
+                hook+=f" I'd explore extra ad yield for {app} without interrupting caller ID."
+            elif f.get("daily_games") and f.get("membership"):
+                hook+=f" I'd explore free-player ad yield while protecting {app}'s membership value."
+            else:
+                hook+=(f" I'd explore free-tier ad yield for {app} while protecting its premium experience." if identity.get("ad_free_premium_source") else f" I'd love to explore ad yield for {app}.")
+    elif angle in {"Audio series: protect listening flow","Short-form drama: protect episode viewing","Weather utility: protect time-sensitive information","Sports updates: protect live-score experience","Connectivity utility: preserve connection flow","Caller ID: preserve call experience","Photo tools: preserve editing and browsing flow","Health utility: contextual ad yield","AI image tools: protect creation flow","Cooking games: protect timed gameplay","Daily puzzles: protect repeat play","Alarm utility: protect wake-up experience","Transport utility: protect live status","Document utility: protect editing flow"}:
+        hook=option["opener"].split(" Open to a quick",1)[0].replace("Could TapMind help improve yield from", "I'd focus on yield from").rstrip("?")+"."
     elif angle=="Lightweight demand with performance protection":
-        hook=f"Given {app}'s performance-sensitive ad-tech footprint, I'd explore yield without adding unnecessary overhead."
+        hook=f"If integration overhead matters for {app}, I'd explore yield without adding unnecessary overhead."
+    elif angle=="Recent ad-free benefit update":
+        hook=original.split(". ",1)[0]+"."
+    elif angle=="Free-tier yield while protecting the premium plan":
+        hook=f"I noticed {app} offers an ad-free premium option; I'd focus on improving yield from the free tier while preserving that experience."
     elif angle in {"Protect purchases while improving ad yield"}:
         hook=f"For {app}, I'd focus on earning more from ads without affecting the purchase experience."
     elif angle=="Ad-led revenue efficiency":
         hook=f"If advertising is a key revenue source for {app}, I'd focus on fill and net ad revenue per active user."
     elif angle=="Improve modeled ad yield":
-        hook=f"If {app} currently earns from ads, I'd be interested in exploring ad yield."
+        hook=f"Is ad monetization a current priority for {app}?"
     else:
         hook=f"I'd love to explore ways to improve ad yield for {app}."
     line=usp["line"]
     if usp["key"]=="Purchase-safe yield" and "protect" in hook:
         line="TapMind can introduce additional advertiser demand without increasing ad frequency."
+    if angle=="Historical native MREC strategy" and (f.get("photo_tools") or f.get("photo_sharing")):
+        line="If those units still run, TapMind could add compatible brand, agency and programmatic demand while preserving photo sharing."
+    if angle=="Historical native reel/video strategy" and f.get("call_identity"):
+        line="If those units still run, TapMind could add compatible brand, agency and programmatic demand without interrupting caller ID or call management."
+    if angle=="Historical bidder diversification" and f.get("editorial_video"):
+        line="TapMind could explore additional brand, agency and programmatic demand on eligible feed inventory without changing ad frequency."
+    if angle=="Historical controlled ad rollout" and "finance" in str(identity.get("category","")).lower():
+        line="TapMind could explore compliant financial, agency and programmatic demand on eligible placements without affecting account management or transfers."
+    if angle=="Historical banner placement optimization" and f.get("transport_live_status"):
+        line="TapMind could bring additional demand to eligible banners while keeping live status and navigation fast."
+    if angle=="Historical banner floor testing" and f.get("alarm_utility"):
+        line="Could TapMind add bid competition to eligible banners without interrupting wake-up tasks?"
+    elif angle=="Historical banner floor testing" and f.get("transport_live_status"):
+        line="Could TapMind add India-focused demand if India is a priority, while keeping live status fast?" if "india" in hook.lower() else "Could TapMind add bid competition to eligible banners while keeping live status fast?"
+    elif angle=="Historical banner floor testing" and f.get("health_tracking"):
+        line="TapMind could add bid competition on eligible banners without using sensitive health information."
+    if angle=="Historical bidding and waterfall strategy" and f.get("episodic_video"):
+        line="Could TapMind add compatible demand while protecting episode completion and retention?"
+    elif angle=="Historical bidding and waterfall strategy" and f.get("document_editing"):
+        line="Could TapMind add compatible demand on eligible free-tier ads without interrupting editing or reducing paid-plan value?"
     return f"{hook} {line} Open to a quick 15-minute call?"

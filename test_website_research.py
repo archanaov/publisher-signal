@@ -71,3 +71,17 @@ class StoreWebsite(unittest.TestCase):
         c=Block();x=Desk(lambda:c).research('trail.word',deep=True)
         self.assertTrue(x['pitch']);self.assertTrue(any('individual public articles' in str(e) for e in c.events))
         self.assertTrue(all(r['status']=='Unavailable' for r in x['website_checks']))
+
+
+    @patch('signal_engine.signals',return_value=None)
+    def test_rich_exact_store_does_not_repeat_identity_search(self,_):
+        class Rich(Client):
+            def fetch(self,url,objective):
+                self.events.append(('store',url))
+                return {'results':[result(STORE,'Wordtrail Adventures - Google Play',STORE_TEXT+'\nEnjoy daily word puzzles, or subscribe for a membership.')]}
+        c=Rich();x=Desk(lambda:c).research('trail.word',deep=True)
+        self.assertEqual(x['identity']['publisher'],'Trail Games')
+        self.assertIn("Exact store read sufficient; duplicate identity search skipped",x['research_lanes'])
+        self.assertFalse(any('Find the exact official Google Play' in str(e) for e in c.events))
+        self.assertTrue(any('individual public articles' in str(e) for e in c.events))
+        self.assertIn(ADS,x['recommendation']['sources'])

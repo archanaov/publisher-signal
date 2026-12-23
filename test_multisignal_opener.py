@@ -24,7 +24,7 @@ class MultiSignal(unittest.TestCase):
         x=ranked_suggest(self.id,[],self.ag)
         self.assertEqual(x["angle"],"Earn more from growing usage")
         self.assertNotIn("AppGoblin",x["linkedin_opener"])
-        self.assertIn("keeping pace with engagement",x["linkedin_opener"])
+        self.assertIn("ad revenue per active user",x["linkedin_opener"])
     def test_verified_issuer_report_can_beat_appgoblin_hybrid_candidate(self):
         report={"business_report":True,"business_signal":"mature_game_lifecycle","period":"H1 2026",
                 "scope":"Example Studios","source":"https://example.org/interim","date":"2026-09-01","exact_app":True}

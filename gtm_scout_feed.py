@@ -36,7 +36,7 @@ MAX_ROWS=30000
 MAX_TOTAL=300000
 FEED_BYTES=32_000_000
 DAY=86400
-ROLE_RE=re.compile(r"\b(?:ad[ -]?(?:ops|operations)|moneti[sz]ation|programmatic|yield management|ad mediation|header bidding)\b",re.I)
+ROLE_RE=re.compile(r"\b(?:ad[ -]?(?:ops|operations)|moneti[sz]ation|programmatic|yield management|ad mediation|header bidding|ad[ -]?tech|advertising technology|advanced advertising)\b",re.I)
 
 def stamp(t=None):return datetime.fromtimestamp(time.time() if t is None else t,timezone.utc).isoformat(timespec="seconds")
 def valid_domain(d):
@@ -367,16 +367,48 @@ def check_jobs(c,net,board,clock=None):
     return "baseline" if old is None else "compared"
 
 def appointment(body,title,company):
-    """Only explicit, named and recent first-party announcement, not a profile/current role claim."""
-    role=r"(?:(?:Senior |Global |Regional )?(?:Head|Director|Manager|Vice President|VP|Lead|Chief) (?:of |for )?(?:Ad(?:vertising)? (?:Moneti[sz]ation|Operations|Sales|Technology)|Programmatic(?: Advertising| Sales)?|Moneti[sz]ation|AdTech))"
+    """Require a named role explicitly announced; title must also name the person."""
+    role=r"(?:(?:Senior |Global |Regional )?(?:Head|Director|Manager|Vice President|VP|Lead|Chief)(?: of| for)? (?:Ad(?:vertising)? (?:Moneti[sz]ation|Operations|Sales|Technology|Tech)|Programmatic(?: Advertising| Sales)?|Moneti[sz]ation|AdTech)|Managing Director,? Advanced Advertising|(?:Senior )?Vice President(?: of)? Ad Tech)"
     person=r"[A-Z][a-zA-ZÀ-ÖØ-öø-ÿ’'\-]{1,39}(?:\s+[A-Z][a-zA-ZÀ-ÖØ-öø-ÿ’'\-]{1,39}){1,3}"
-    for pattern in (r"\b(?:appointed|named|promoted)\s+(?P<name>"+person+r")\s+(?:as |to(?: the role of)? )(?P<role>"+role+r")\b",
-                    r"\b(?P<name>"+person+r")\s+(?:joins|joined)\s+"+re.escape(company)+r"\s+as\s+(?P<role>"+role+r")\b"):
+    for pattern in (r"\b(?i:appointed|appoints|named|names|promoted|promotes|announced the appointment of)\s+(?P<name>"+person+r")\s+(?i:as |to(?: the role of)? )(?P<role>"+role+r")\b",
+                    r"\b(?P<name>"+person+r")\s+(?i:joins|joined)\s+"+re.escape(company)+r"\s+(?i:as)\s+(?P<role>"+role+r")\b"):
         for m in re.finditer(pattern,body):
             name,designation=m["name"],m["role"]
             if name.casefold() not in title.casefold():continue
             return name,designation
     return None
+
+def appointment_start(body,name,publication_date):
+    """Only explicit future start phrasing for the named person. Retain month
+    precision, never assume the first of a month is an actual start date."""
+    months="January February March April May June July August September October November December".split()
+    anchors=[name,name.split()[0]]
+    for anchor in anchors:
+        # Bound to the named subject and the future transition clause.
+        for m in re.finditer(r"\b"+re.escape(anchor)+r"\b[^.!?]{0,100}?(?:will\s+(?:join|return|start|take up|assume)|is set to\s+(?:join|return|start|take up)|effective)\b[^.!?]{0,90}?\b("+"|".join(months)+r")(?:\s+(\d{4}|next year))?",body,re.I):
+            try:pub=datetime.fromisoformat(publication_date)
+            except ValueError:return ""
+            month=next(i+1 for i,x in enumerate(months) if x.lower()==m[1].lower())
+            year=pub.year if month>=pub.month else pub.year+1
+            if m[2]:year=pub.year+1 if m[2].lower()=="next year" else int(m[2])
+            if (year,month)>=(pub.year,pub.month):return f"{year:04d}-{month:02d}"
+    return ""
+
+def fresh_signal(x,today=None):
+    """Keep recent events, not repeated sightings; upcoming hires remain
+    visible through the announced start month and for 30 days thereafter."""
+    from datetime import date,timedelta
+    today=today or date.today()
+    try:
+        day=date.fromisoformat((x.get("publication_date") or x.get("observed",""))[:10])
+        if day>today:return False
+        start=x.get("effective_month","")
+        if start and re.fullmatch(r"\d{4}-\d{2}",start):
+            first=date.fromisoformat(start+"-01")
+            after=(first.replace(day=28)+timedelta(days=4)).replace(day=1)
+            if -31<=(first-day).days<=366 and today<after+timedelta(days=30):return True
+        return 0<=(today-day).days<=30
+    except (ValueError,TypeError):return False
 
 def check_news(c,net,watch,clock=None):
     """Operator-reviewed official RSS/Atom; require a read same-host article and
@@ -436,7 +468,8 @@ def check_news(c,net,watch,clock=None):
         appointed=appointment(body,title,company)
         if appointed:
             name,designation=appointed
-            events.append(make_card("Official dated monetization appointment",company,company,link,stamp(t),event=day,role=designation,person=name,reason=f"Official announcement dated {day}; role as of publication only. Recheck current employment before contacting.",publication_date=day))
+            start=appointment_start(body,name,day)
+            events.append(make_card("Official dated monetization appointment",company,company,link,stamp(t),event=day,role=designation,person=name,reason=f"Official announcement dated {day}; verify actual start and current role before contacting.",publication_date=day,effective_month=start))
         else:
             events.append(make_card("Recent official commercial news",company,company,link,stamp(t),event=day,role=role,reason=f"{title[:160]} ({day}). Verify specific scope and current decision-maker; no inferred revenue or relationship.",publication_date=day,programmatic_evidence=link))
         new_seen.add(link)
@@ -500,7 +533,7 @@ def import_daily(c,raw,clock=None):
     if not isinstance(d["cards"],list) or len(d["cards"])>1500 or not isinstance(d["attempts"],dict) or len(d["attempts"])>MAX_FEEDS or not isinstance(d["watches"],list) or len(d["watches"])>MAX_FEEDS or not isinstance(d["last_run"],dict):raise ValueError("Invalid dashboard feed shape")
     for x in d["cards"]:
         if not isinstance(x,dict) or not all(k in x for k in ("kind","label","company","source","observed","reason")) or any(not isinstance(v,str) or len(v)>2000 for v in x.values()):raise ValueError("Invalid card")
-        for k in ("source","seller_source","store","ownership_source","programmatic_evidence"):
+        for k in ("source","seller_source","store","ownership_source","programmatic_evidence","contact_source"):
             if x.get(k):public_url(x[k])
         if x.get("bundle") and not re.fullmatch(r"(?:\d{5,15}|[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)",x["bundle"]):raise ValueError("Invalid exact app identifier")
         if x.get("person") and x["kind"]!="Official dated monetization appointment":raise ValueError("Unexpected named contact")

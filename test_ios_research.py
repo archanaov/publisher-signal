@@ -70,3 +70,21 @@ class IOS(unittest.TestCase):
         out=Desk(Mixed).research(APP,deep=True)
         self.assertEqual({r['source'] for r in out['evidence'] if not r.get('context_only')},{first,second})
         self.assertLessEqual(out['article_check']['attempted'],EXTENDED_ARTICLE_LIMIT)
+
+    @patch('signal_engine.signals',return_value=None)
+    @patch('signal_engine.apple_lookup',return_value=dict(REC,primaryGenreName="Games",description="A puzzle game with subscriptions and in-app purchases."))
+    def test_positive_historical_ad_design_is_not_live_ads(self,lookup,ag):
+        source="https://trailgames.org/news/opt-in-design"
+        body="Trail Games LLC explained Wordtrail Adventures' earlier ad monetisation design. We implemented rewarded videos only. Players appreciate the opt-in design and freedom to choose. Revenue and active mediation were not disclosed."
+        def row():return {"url":source,"title":"Introducing ad monetisation with player choice","excerpts":[body],"publish_date":"2026-05-01"}
+        class Design(Client):
+            def search(self,objective,queries):
+                if "first-party ad monetization announcement" in objective:return {"results":[row()]}
+                return {"results":[]}
+            def fetch_articles(self,urls,objective):
+                return {"results":[row()]} if source in urls else {"results":[]}
+        o=Desk(Design).research(APP,deep=True)
+        self.assertEqual(o["recommendation"]["angle"],"Historical opt-in rewarded ad design")
+        self.assertEqual(o["recommendation"]["source"],source)
+        self.assertEqual(o["recommendation"]["level"],"qualification")
+        self.assertIn("If that format is still",o["recommendation"]["linkedin_opener"])

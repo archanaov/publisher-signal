@@ -186,9 +186,14 @@ def lead_view(x):
     role=x.get("role") or "Ad monetization lead"
     contact=f"{person} — {role} (check current role)" if person else "Find the current ad monetization lead"
     if kind=="Official dated monetization appointment":
-        signal=f"{person} appointed {role} ({x.get('publication_date','')})."
-        pitch="Ask about their monetization priorities and where additional brand, agency and programmatic demand could improve ad yield."
-        priority="High · Named appointment"
+        start=x.get("effective_month","")
+        signal=f"{person} announced as {role} ({x.get('publication_date','')})."
+        if start:
+            signal+=f" Announced start: {start} (verify actual start)."
+            contact=f"{person} — incoming {role}; confirm they have started."
+        if x.get("scope"):signal+=" "+x["scope"]
+        pitch=x.get("outreach_angle") or "Ask about their monetization priorities and where additional brand, agency and programmatic demand could improve ad yield."
+        priority="Upcoming appointment" if start and start>core.now()[:7] else "High · Named appointment"
     elif "opening" in kind:
         signal=f"Recruiting for {role}; no hire identified."
         pitch="Ask the existing monetization team whether they are expanding demand partnerships or improving fill and eCPMs."
@@ -209,6 +214,12 @@ def lead_view(x):
         signal=x.get("reason","Public monetization announcement.")
         pitch="Ask how the announced change affects their ad revenue priorities and whether TapMind could complement existing partners."
         priority="Monetization news"
+    # A manually reviewed first-party role source is distinct from a hire.
+    # Never infer appointment/current ownership from a quoted person alone.
+    if x.get("contact_hint") and x.get("contact_source") and not person:
+        contact=x["contact_hint"]+" (verify role before outreach)"
+    if x.get("outreach_angle"):pitch=x["outreach_angle"]
+    if x.get("scope") and kind!="Official dated monetization appointment":signal+=" "+x["scope"]
     return dict(title=title,contact=contact,signal=signal,pitch=pitch,priority=priority)
 
 def render_daily_feed(st,c,p,advanced=False):
@@ -216,8 +227,8 @@ def render_daily_feed(st,c,p,advanced=False):
     ext=feed.get(c,"external_feed",{})
     last=ext.get("last_run") or feed.get(c,"last_run",{})
     all_signals=feed.cards(c)+feed.legacy_cards(c)
-    opportunities=[x for x in all_signals if feed.actionable(x)]
-    archive=[x for x in all_signals if not feed.actionable(x)]
+    opportunities=[x for x in all_signals if feed.actionable(x) and feed.fresh_signal(x)]
+    archive=[x for x in all_signals if not (feed.actionable(x) and feed.fresh_signal(x))]
     opportunities.sort(key=lambda x:(bool(x.get("person")) and x.get("kind")=="Official dated monetization appointment",x.get("observed","")),reverse=True)
     if last.get("at"):st.caption("Last checked: "+last["at"][:10])
     st.caption(f"{len(opportunities)} opportunities to review. Check the contact and audience fit before outreach.")
@@ -232,9 +243,10 @@ def render_daily_feed(st,c,p,advanced=False):
             st.link_button("See source",x["source"])
             if x.get("bundle"):
                 st.caption("App ID (copy into Analyze): "+x["bundle"])
-            if x.get("seller_source") or (x.get("programmatic_evidence") and x["programmatic_evidence"]!=x["source"]):
+            if x.get("seller_source") or x.get("contact_source") or (x.get("programmatic_evidence") and x["programmatic_evidence"]!=x["source"]):
                 with st.expander("More evidence"):
                     if x.get("seller_source"):st.link_button("Seller declaration",x["seller_source"])
+                    if x.get("contact_source"):st.link_button("Role evidence",x["contact_source"])
                     if x.get("programmatic_evidence") and x["programmatic_evidence"]!=x["source"]:st.link_button("Advertising evidence",x["programmatic_evidence"])
             st.divider()
         st.download_button("Download leads",core.export(opportunities,False),file_name="gtm-opportunities.csv",key="scout_daily_csv")

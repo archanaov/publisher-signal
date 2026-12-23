@@ -14,6 +14,11 @@ BODY="Example Media Inc. reported quarterly financial results. Advertising reven
 ROW={"url":REPORT,"title":TITLE,"_text":BODY,"date":"2026-11-01","read_mode":"article extract"}
 
 class BusinessTests(unittest.TestCase):
+    def test_issuer_report_headline_is_not_a_business_segment(self):
+        row=dict(ROW,title="Example Media Reports Third Quarter 2026 Results",_text="# Example Media Reports Third Quarter 2026 Results\nExample Media Inc. reported third quarter 2026 financial results. Advertising revenue increased year over year. The company described strong operations across the group with additional advertiser demand.")
+        out=report_row(row,P,verified=True,today=D,app_name="Example Media")
+        self.assertIsNotNone(out)
+        self.assertIsNone(out.get("signal_segment"))
     def test_learning_content_is_not_editorial_news(self):
         self.assertFalse(store_signals("Practice speaking English with articles, video lessons and daily exercises.")["product_features"]["editorial_video"])
         self.assertTrue(store_signals("Breaking celebrity news and exclusive video coverage from our newsroom.")["product_features"]["editorial_video"])
@@ -75,3 +80,12 @@ class BusinessTests(unittest.TestCase):
         self.assertEqual(out["article_check"]["matched"],1)
         self.assertLessEqual(out["searches"],5)
         self.assertNotIn("_text",str(out))
+
+    def test_sequential_recovery_with_yoy_decline(self):
+        row=dict(ROW,_text="Example Media Inc. Q3 2026 results. Advertising revenue declined 10% year-over-year. Advertising revenue increased 23% compared with Q2. The publisher is modernizing its auction technology and reports these company level financial results.")
+        r=report_row(row,P,verified=True,today=D)
+        self.assertEqual(r["business_signal"],"advertising_growth")
+        self.assertEqual(r["reported_change"]["basis"],"quarter-over-quarter")
+        o=ranked_suggest({"app":"Example News","publisher":P,"source":STORE,"ads_disclosed":True},[r])
+        self.assertIn("23% quarter-over-quarter increase",o["linkedin_opener"])
+        self.assertNotIn("23% year-over-year",o["opener"])

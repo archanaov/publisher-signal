@@ -42,6 +42,13 @@ class Tests(unittest.TestCase):
         text=f"{PARENT} Q3 2026 Results. The decrease in the nine months ended September 30, 2026 was driven by lower purchases, partially offset by higher advertising revenue."
         x=report_row(r(REPORT,"Q3 2026 Earnings",text),PARENT,verified=True,today=D)
         self.assertEqual(x["signal_window"],"year-to-date")
+    def test_conflicting_segments_never_pick_wrong_brand(self):
+        text=f"{PARENT} Q3 2026 Results.\n## Other Audio\nAdvertising revenue decreased and listening hours were lower.\n## Example Audio and Off-platform\nAdvertising revenue grew and engagement improved."
+        x=report_row(r(REPORT,"Q3 2026 Earnings",text),PARENT,verified=True,today=D,app_name="Example Audio: Music")
+        self.assertEqual(x["signal_segment"],"Example Audio and Off-platform")
+        self.assertEqual(x["business_signal"],"advertising_growth")
+        self.assertFalse(x["exact_app"])
+        self.assertIsNone(report_row(r(REPORT,"Q3 2026 Earnings",text),PARENT,verified=True,today=D,app_name="Unrelated App"))
     def test_news_verified_not_generic(self):
         url="https://adexchanger.com/publishers/example-audio"
         b="Example Audio announced the launch of an ad-supported tier in several countries. The company described its commercial strategy and rollout for the new tier."
@@ -77,6 +84,8 @@ class Tests(unittest.TestCase):
         x={"_text":"App used bidding to improve ad revenue and native ads. "+"Other unrelated content. "*30+" India navigation.",
            "scope":"Example Audio","monetization":True,"acquisition":False}
         self.assertNotEqual(case_hook(x)[0],"Regional yield")
+    @patch.object(Search,"_paused_until",0.0)
+    @patch.object(Search,"_paused_status",None)
     def test_circuit_breaker(self):
         from urllib.error import HTTPError
         s=Search()
@@ -84,3 +93,86 @@ class Tests(unittest.TestCase):
             for _ in range(2):
                 with self.assertRaises(RuntimeError):s.rpc("test",{})
             self.assertEqual(req.call_count,1)
+
+class ProviderBlockTests(unittest.TestCase):
+    @patch.object(Search,"_paused_until",0.0)
+    @patch.object(Search,"_paused_status",None)
+    def test_tool_level_rate_limit_halts_rpc(self):
+        s=Search()
+        self.assertIn("429",s.provider_failure("HTTP 429"))
+        with patch("signal_engine.urlopen") as req:
+            with self.assertRaisesRegex(RuntimeError,"rate limit"):
+                s.rpc("test",{})
+            req.assert_not_called()
+    @patch.object(Search,"_paused_until",0.0)
+    @patch.object(Search,"_paused_status",None)
+    def test_payment_block_halts_without_network(self):
+        s=Search()
+        s.provider_failure("HTTP 402")
+        with patch("signal_engine.urlopen") as req:
+            with self.assertRaisesRegex(RuntimeError,"HTTP 402"):
+                s.rpc("test",{})
+            req.assert_not_called()
+
+
+    @patch.object(Search,"_paused_until",0.0)
+    @patch.object(Search,"_paused_status",None)
+    def test_quota_block_shared_across_apps(self):
+        from urllib.error import HTTPError
+        with patch("signal_engine.urlopen",side_effect=HTTPError("https://mcp.parallel.ai",429,"Rate limit",{"Retry-After":"18000"},None)) as req:
+            with self.assertRaises(RuntimeError):Search().rpc("test",{})
+            other=Search()
+            self.assertTrue(other.rate_limited)
+            self.assertGreaterEqual(int(other.retry_after),17999)
+            with self.assertRaises(RuntimeError):other.rpc("test",{})
+            self.assertEqual(req.call_count,1)
+
+class EarlyLegalParentTests(unittest.TestCase):
+    @patch("signal_engine.signals",return_value=None)
+    def test_parent_proof_survives_later_rate_limit(self,_):
+        calls=[]
+        def row(url,title,body):
+            return {"url":url,"title":title,"excerpts":[body],"publish_date":"2026-11-02"}
+        class Client:
+            rate_limited=False
+            def search(self,objective,queries):
+                calls.append(objective)
+                if "exact official Google Play" in objective:
+                    return {"results":[row(STORE,"Example Audio - Apps on Google Play",f"[{CHILD}](https://play.google.com/store/apps/dev?id=1)\nContains ads")]}
+                if "official parent-company evidence" in objective:
+                    return {"results":[row(OWN,"List of subsidiaries",BODY)]}
+                self.rate_limited=True
+                raise RuntimeError("HTTP 429")
+            def fetch_articles(self,urls,objective):
+                return {"results":[row(OWN,"List of subsidiaries",BODY)] if OWN in urls else []}
+        class Regulator:
+            calls=1
+            errors=[]
+            def find(self,publisher,app,parent):
+                assert parent and parent.get("verified") and parent["name"]==PARENT.rstrip(".")
+                report=report_row(r(REPORT,"Q3 2026 Earnings",REPBODY),PARENT,verified=True,today=D)
+                report["ownership_source"]=OWN
+                return [report]
+        x=Desk(Client,sec_factory=Regulator).research("demo.audio",deep=True)
+        self.assertTrue(x["parent_company"]["verified"])
+        self.assertEqual(x["recommendation"]["source"],REPORT)
+        self.assertIn(OWN,x["recommendation"]["sources"])
+        self.assertIn("official parent-company evidence",calls[1])
+        self.assertEqual(len(calls),3)
+
+class PlainSegmentHeading(unittest.TestCase):
+    def test_sec_bold_paragraph_segment(self):
+        text="Example Audio Holdings S.A. announced Q3 2026 results.\nThird Quarter 2026 Other Service Segment Highlights\nAdvertising revenue declined 5% year-over-year.\nThird Quarter 2026 Example Audio and Off-platform Segment Highlights\nExample Audio and Off-Platform Third Quarter Revenue\nAdvertising revenue grew 1% year-over-year, partially offset by softer streaming advertising.\n"
+        x=report_row(r(REPORT,"Q3 2026 Earnings",text),PARENT,verified=True,today=D,expected_cik="12345",app_name="Example Audio: Music")
+        self.assertEqual(x["signal_segment"],"Example Audio and Off-platform")
+        self.assertEqual(x["reported_change"]["percent"],1)
+        self.assertFalse(x["exact_app"])
+
+    def test_specific_recent_segment_outranks_generic_free_tier(self):
+        from datetime import datetime,timezone
+        identity={"app":"Example Audio: Music","publisher":CHILD,"source":STORE,"ads_disclosed":True,"ad_free_premium_source":"https://example.com/premium"}
+        row={"business_report":True,"business_signal":"advertising_growth","scope":PARENT,"period":"Q3 2026","signal_segment":"Example Audio and Off-platform","reported_change":{"percent":1,"direction":"increase","basis":"year-over-year"},"date":datetime.now(timezone.utc).date().isoformat(),"source":REPORT,"ownership_source":OWN,"read_mode":"page text","exact_app":False}
+        x=ranked_suggest(identity,[row])
+        self.assertEqual(x["angle"],"Publisher earnings context + app ad monetization")
+        self.assertIn("free-tier",x["linkedin_opener"])
+        self.assertIn("segment",x["linkedin_opener"])

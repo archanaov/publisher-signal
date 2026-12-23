@@ -49,7 +49,9 @@ class TestSignal(unittest.TestCase):
         out=Desk(lambda:fake).research("foo.bar")
         self.assertEqual(out["identity"]["publisher"],"Star Games")
         self.assertEqual([x["kind"] for x in out["evidence"]],["Acquisition case"])
-        self.assertIn("growing installs",out["pitch"])
+        # Search preview alone is a lead, not source-supported growth.
+        self.assertNotIn("growing installs",out["pitch"])
+        self.assertEqual(out["recommendation"]["level"],"qualification")
         self.assertNotIn("contacts",out)
 
 if __name__=="__main__":

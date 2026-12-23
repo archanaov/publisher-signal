@@ -2,6 +2,9 @@ import os
 from urllib.parse import urlsplit
 import streamlit as st
 from signal_engine import Desk
+from pitch import outreach_context_allowed
+from pitch import trend_snapshot
+from brief_cache import key as cache_key, get as cache_get, put as cache_put
 from evidence_library import Bookmarks, KINDS
 from source_catalog import CATALOG, CATEGORIES, catalog_search, catalog_matches
 from domain_library import TARGET, SOURCES, build_directory
@@ -21,6 +24,8 @@ with analysis_tab:
     with st.form("research"):
         target=st.text_input("Android package ID, numeric iOS App Store ID, store URL, or company name",max_chars=250,help="For an iOS bundle identifier use ios:com.example.app. Numeric IDs or App Store links work directly.")
         deep=st.checkbox("Thorough research (more public sources)",value=True,help="Search additional independent product, partner and financial sources within a fixed budget.")
+        economical=st.checkbox("Reduce search requests (independent sources first)",value=True,help="Prefer official resources and earnings evidence. If a strong case is verified and no developer website was supplied, some search may be skipped; otherwise cap general search at ten requests. Uncheck for wider research.")
+        refresh=st.checkbox("Refresh existing result",value=False,help="Ignore the short-lived session cache.")
         focus=st.selectbox("Recipient focus (optional)",["Not specified","Ad monetization","Product / engineering","Business / partnerships"])
         with st.expander("Optional contact context"):
             context=st.text_input("One sentence you verified about the recipient",max_chars=220,
@@ -31,7 +36,14 @@ with analysis_tab:
         st.session_state.pop("brief",None)
         try:
             with st.spinner("Finding and reading matching public articles…"):
-                st.session_state.brief=Desk().research(target,recipient_focus=focus,deep=deep,reviewed_sources=book.find)
+                cache=st.session_state.setdefault("completed_briefs",{})
+                revision=book.path.stat().st_mtime_ns if book.path.is_file() else 0
+                k=cache_key(target,focus,deep,economical,revision)
+                cached=None if refresh else cache_get(cache,k)
+                if cached is None:
+                    cached=Desk().research(target,recipient_focus=focus,deep=deep,reviewed_sources=book.find,economical=economical)
+                    cache_put(cache,k,cached)
+                st.session_state.brief=cached
                 brief=st.session_state.brief
                 if context.strip() and brief.get("pitch"):
                     try:
@@ -39,7 +51,7 @@ with analysis_tab:
                         allowed=u.scheme=="https" and bool(u.hostname) and not u.username and not u.password
                     except ValueError:
                         allowed=False
-                    if allowed:
+                    if allowed and outreach_context_allowed(context,context_url):
                         brief["pitch"]=context.strip().rstrip(".")+"."+chr(10)*2+brief["pitch"]
                         brief["contact_context_source"]=u.geturl()
                     else:
@@ -48,6 +60,7 @@ with analysis_tab:
             st.error(str(error))
     if "brief" in st.session_state:
         r=st.session_state.brief
+        if r.get("cached_brief"):st.caption("Reused a verified independent-source brief from this session (up to 15 minutes old). Select Refresh for fresh research.")
         if r["identity"]:
             i=r["identity"]
             st.subheader(i["app"])
@@ -95,12 +108,26 @@ with analysis_tab:
                 with st.expander("AppGoblin weekly estimates"):
                     st.caption("Modeled figures, not publisher-reported traffic or revenue.")
                     st.dataframe(weeks)
+                    change=trend_snapshot(weeks)
+                    if change:
+                        st.caption("Four complete weeks versus previous four, through "+change['through']+" (AppGoblin estimates).")
+                        fields={"installs":"Installs","actives":"Weekly active users","ad_rev":"Ad revenue","iap_rev":"IAP revenue"}
+                        for label,value in fields.items():
+                            if change.get(label) is not None:st.write(f"{value}: {change[label]:+.0%}")
+                    else:st.caption("No valid aligned eight-week window for a trend comparison.")
+            geography=summaries.get("country_history",{}) or {}
+            if geography.get("status")=="estimated":
+                st.write("Estimated top install market: "+str(geography.get("top_country") or "Unknown"))
+                if type(geography.get("share_of_comparable_tracked_country_installs_pct")) in (float,int):
+                    st.caption(f"{geography['share_of_comparable_tracked_country_installs_pct']:.0f}% of installs among {geography.get('comparable_countries','?')} comparable tracked countries; not ad traffic or active users.")
         if r["identity"]:
             with st.expander("App audit: what we could verify"):
                 i=r["identity"]
                 st.write("Ads: disclosed in store" if i["ads_disclosed"] else "Ads: not verified")
                 st.write("In-app purchases: disclosed in store" if i.get("iap_disclosed") else "In-app purchases: not verified")
                 st.write("Documented ad sections: " + (", ".join(i.get("placement_evidence",[])) or "none found in the listing"))
+                features=[k.replace("_"," ") for k,v in i.get("product_features",{}).items() if v]
+                if features:st.write("Product evidence: "+", ".join(features))
                 st.write("Listed app size: " + (i.get("listing_size") or "not available in the verified listing"))
                 flags=i.get("review_keywords",[])
                 if flags:
@@ -132,8 +159,8 @@ with analysis_tab:
             st.link_button(item["title"], item["source"])
             st.caption(f"{item['kind']} · {item['scope']} · {item.get('read_mode','search preview')} · published {item['date'] or 'date not confirmed'}")
         if not r["evidence"]:
-            if stats.get("read"):
-                st.caption("Articles were found and read, but none passed the evidence check. See Article checks.")
+            if stats.get("read",0)>0:
+                st.caption("Articles were found and read, but none passed the evidence check. See Article checks. Other available evidence may still inform the opener.")
             else:
                 st.caption("No matching public article surfaced in this search. Other available evidence may still inform the opener.")
         if r.get("pitch"):
@@ -157,7 +184,7 @@ with analysis_tab:
             if r.get("contact_context_source"):
                 st.link_button("Source you supplied for the contact context",r["contact_context_source"])
             if r.get("contact_context_missing_source"):
-                st.caption("The contact sentence was left out because its public source link was missing.")
+                st.caption("The contact sentence was left out because a direct public source was missing or it referenced an internal research estimate.")
             short=rec.get("linkedin_opener") or r["pitch"]
             if r.get("contact_context_source"):
                 prefix=r["pitch"].split("\n\n",1)[0]
@@ -165,7 +192,7 @@ with analysis_tab:
             st.text_area("LinkedIn opener (draft only)",short,height=120)
             with st.expander("Longer outreach draft"):
                 st.text_area("Detailed draft",r["pitch"],height=180)
-        st.caption(f"{r['searches']} research calls · {r.get('store_direct_calls',0)} direct store reads · {r.get('website_calls',0)} website batches · {r['elapsed_sec']} s")
+        st.caption(f"{r.get('search_rpc_calls',r['searches'])} general search service requests · {r.get('google_public_calls',0)} Google public reads · {r.get('sec_calls',0)} SEC reads · {(r.get('appgoblin') or {}).get('calls',0)} AppGoblin calls · {r['elapsed_sec']} s")
         if r["identity"]:
             cat=catalog_matches(r["identity"]["app"],r["identity"]["publisher"])
             if cat:

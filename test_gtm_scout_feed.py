@@ -128,6 +128,24 @@ class ScoutFeed(unittest.TestCase):
         self.assertIsNone(f.appointment("Jane Smith, Head of Ad Monetization at Example Publisher, discussed the trend.","Jane Smith on ad monetization","Example Publisher"))
         self.assertIsNone(f.appointment("Example Publisher appointed Jane Smith to the board.","Jane Smith named board member","Example Publisher"))
         self.assertIsNone(f.appointment("Example Publisher appointed Jane Smith as Head of Ad Monetization.","Another publisher's new manager","Example Publisher"))
+    def test_future_appointment_not_current_or_stale(self):
+        from datetime import date
+        body="Example Publisher announced the appointment of Alex Smith as Managing Director, Advanced Advertising. Alex will return in January to lead programmatic advertising."
+        self.assertEqual(f.appointment(body,"Example Publisher appoints Alex Smith","Example Publisher"),("Alex Smith","Managing Director, Advanced Advertising"))
+        self.assertEqual(f.appointment_start(body,"Alex Smith","2026-12-08"),"2027-01")
+        self.assertEqual(f.appointment_start("Another Person will join in January.","Alex Smith","2026-12-08"),"")
+        c=f.make_card("Official dated monetization appointment","Test","Example Publisher","https://example.org/news","2026-12-08",person="Alex Smith",role="Managing Director, Advanced Advertising",publication_date="2026-12-08",effective_month="2027-01",scope="Will oversee programmatic video.",outreach_angle="Ask about demand for existing video inventory after the announced start.")
+        self.assertTrue(f.actionable(c));self.assertTrue(f.fresh_signal(c,date(2027,1,20)));self.assertFalse(f.fresh_signal(c,date(2027,3,20)))
+        self.assertIn("incoming",tab.lead_view(c)["contact"])
+        self.assertIn("2027-01",tab.lead_view(c)["signal"])
+        self.assertIn("existing video",tab.lead_view(c)["pitch"])
+        self.assertFalse(f.fresh_signal(dict(c,effective_month=""),date(2027,1,20)))
+        self.assertFalse(f.fresh_signal(dict(c,effective_month="2050-01"),date(2027,1,20)))
+    def test_verified_role_hint_is_distinct_from_appointment(self):
+        c=f.make_card("Recent official commercial news","Example","Example","https://example.org/news","2026-12-21",publication_date="2026-12-21",programmatic_evidence="https://example.org/news",reason="New programmatic video partnership announced.",contact_hint="Jane Smith, Director of Commercial Strategy",contact_source="https://example.org/news",outreach_angle="Ask whether additional video demand fits approved buying routes.")
+        self.assertTrue(f.actionable(c));v=tab.lead_view(c)
+        self.assertIn("Jane Smith",v["contact"]);self.assertIn("verify role",v["contact"]);self.assertNotIn("appointment",v["priority"]);self.assertIn("approved buying routes",v["pitch"])
+        self.assertNotIn("Jane Smith",tab.lead_view(dict(c,contact_source=""))["contact"])
     def test_dashboard_import_monotonic_ledger_preserves_prior_records(self):
         n=Net({A:doc(BASE),B:doc(BASE)});self.runf(n)
         n.data[A]=doc(BASE+[row("new")]);self.runf(n,1)
