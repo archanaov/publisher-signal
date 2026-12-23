@@ -8,3 +8,6 @@ publisher_signal.sqlite*
 .publisher_signal_private/
 geo.sqlite3*
 app_install_geography_checkpoint.csv
+
+*gtm-scout.sqlite*
+*gtm-scout-checkpoint.sqlite*

@@ -6,6 +6,7 @@ from evidence_library import Bookmarks, KINDS
 from source_catalog import CATALOG, CATEGORIES, catalog_search, catalog_matches
 from domain_library import TARGET, SOURCES, build_directory
 from geo_batch import render_geo_tab
+from gtm_scout_tab import render_gtm_scout
 
 @st.cache_resource(ttl=86400, max_entries=1, show_spinner=False)
 def load_domain_directory():
@@ -14,7 +15,7 @@ def load_domain_directory():
 st.set_page_config(page_title="Publisher Signal",page_icon="📡")
 st.title("Publisher Signal")
 st.caption("Research an app or publisher using public evidence. Drafts only.")
-analysis_tab,library_tab,geo_tab=st.tabs(["Analyze","Evidence library","Estimated install geography (batch)"])
+analysis_tab,library_tab,geo_tab,gtm_tab=st.tabs(["Analyze","Evidence library","Estimated install geography (batch)","GTM Scout"])
 book=Bookmarks(os.environ.get("PUBLISHER_SIGNAL_DB", "publisher_signal.sqlite"))
 with analysis_tab:
     with st.form("research"):
@@ -261,3 +262,7 @@ with library_tab:
 
 with geo_tab:
     render_geo_tab(st)
+
+
+with gtm_tab:
+    render_gtm_scout(st)
