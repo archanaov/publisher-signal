@@ -19,7 +19,8 @@ class Selection(unittest.TestCase):
     def test_trend_outweighs_sdk_and_is_cited(self):
         result=ranked_suggest(self.app,[],self.ag)
         self.assertEqual(result["angle"],"Earn more from growing usage")
-        self.assertIn("AppGoblin’s trend",result["opener"])
+        self.assertIn("keeping pace with engagement",result["opener"])
+        self.assertNotIn("AppGoblin",result["opener"])
         self.assertNotIn("AdMob",result["opener"])
         self.assertTrue(any(o["angle"]=="AdMob waterfall fit" for o in result["alternatives"]))
     def test_hybrid_precise_placement_and_product_focus(self):
@@ -91,7 +92,8 @@ class Selection(unittest.TestCase):
         self.ag["summaries"]["charts"]={"markets":{"India":6,"United States":1}}
         got=ranked_suggest(self.app,[],self.ag)
         self.assertIn("If India is still a priority",got["opener"])
-        self.assertIn("charted in India",got["opener"])
+        self.assertNotIn("charted in India",got["opener"])
+        self.assertIn("chart visibility",got["why"])
         self.assertNotIn("traffic",got["opener"])
     def test_funding_cannot_be_a_yield_claim(self):
         result=ranked_suggest(self.app,[{"context_only":True}])

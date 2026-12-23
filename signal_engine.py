@@ -26,6 +26,26 @@ MAX_RESPONSE = 1_500_000
 PACKAGE = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+")
 APP_ID = re.compile(r"[0-9]{5,15}")
 
+def descriptive_case_aliases(app,publisher):
+    """Only derive a research alias from an explicit descriptive by-label."""
+    m=re.fullmatch(r"(.{6,90})\s+by\s+(.{5,65})",publisher,re.I)
+    if not m or len(m[2].split())>5:return None
+    brand=re.split(r"\s+[-–—|]\s+|[:™®]",app,1)[0].strip()
+    descriptor=re.split(r"\s+[-–—|]\s+|[:™®]",app,1)
+    if len(clean(brand))<5 or len(clean(m[2]))<5 or len(descriptor)<2:return None
+    return brand,m[2].strip(),descriptor[1]
+
+def paired_descriptive_case(alias,title,body):
+    if not alias:return False
+    brand,owner,descriptor=alias
+    def has(word,text):return f" {clean(word)} " in f" {clean(text)} "
+    if not all(has(word,text) for word in (brand,owner) for text in (title,body)):return False
+    if re.search(r"\b"+re.escape(clean(brand))+r"\s+(?:2|ii|sequel)\b",clean(title)):return False
+    descriptors={x for x in clean(descriptor).split() if len(x)>=4 and x not in {"free","with","game","mobile","android","apps"}}
+    if len(descriptors)<2:return False
+    if len(descriptors.intersection(clean(body).split()))<2:return False
+    return bool(re.search(r"\b(?:app|application|mobile game)\b",clean(body)))
+    
 def normalize(value):
     value = value.strip()
     if not value or len(value) > 250 or any(ord(c) < 32 for c in value):
@@ -241,6 +261,7 @@ def store_signals(text):
         sections=re.split(r"\bWhat[’']?s new\b\s*[:–-]\s*",text,maxsplit=1,flags=re.I)
     notes=re.split(r"\n\s*(?:#{1,6}\s+|App support|Data safety|About the developer|More by|Similar games|Flag as inappropriate)",sections[1],maxsplit=1,flags=re.I)[0][:600] if len(sections)==2 else ""
     features={
+        "alarm_utility":bool(re.search(r"\balarm(?: clock)?\b",main,re.I) and re.search(r"\bwake[- ]?up\b|\balarm dismissal\b",main,re.I)),
         "battle_progression":bool(re.search(r"\b(?:battle|fight|combat)\w*\b",main,re.I) and re.search(r"\b(?:armor|armour|equipment|potions?|gear|weapon upgrades?)\b",main,re.I)),
         "survival_defence":bool(re.search(r"\b(?:survive|survival|dawn|night)\b",main,re.I) and re.search(r"\b(?:tower.defen[cs]e|defen[cs]e|defend|monster|devil|room|attack)\w*\b",main,re.I)),
         "driving_missions":bool(re.search(r"\b(?:car|truck|bike|vehicle|driving|racing)\b",main,re.I)
@@ -496,11 +517,14 @@ class Desk:
             bookmarks=catalog_matches(app,name) if out["identity"] else []
             commercial_urls=[url for category,_,url,_,_ in bookmarks if category=="Publisher commercial pages"]
             reviewed_commercial={article_key(url) for url in commercial_urls}
+            descriptive_alias=descriptive_case_aliases(app,name)
+            if descriptive_alias:brand=descriptive_alias[0]
             long_listing_label=len(name.split())>5
             if long_listing_label and len(brand)>=6 and clean(name).startswith(clean(brand)+" "):
                 lookup_name=brand
             else:
                 lookup_name=name
+            if descriptive_alias:lookup_name=descriptive_alias[1]
             def discover(objective, queries):
                 # Record actual search attempts, not guarantees of coverage.
                 o=objective.lower()
@@ -535,6 +559,7 @@ class Desk:
                     exact_app=(len(alias)>8 or (len(alias)>=4 and exact_name)) and f" {alias} " in f" {norm(hay)} "
                     exact_brand=long_listing_label and lookup_name!=name and f" {clean(lookup_name)} " in f" {clean(row['title'])} "
                     key=article_key(row["url"])
+                    paired_alias=bool(key and host_matches(urlsplit(key).hostname or "",PARTNER_HOSTS) and paired_descriptive_case(descriptive_alias,row["title"],row["_text"]))
                     if out["identity"] and key:
                         parent=out.get("parent_company") or {}
                         report=report_row(row,parent.get("name") or name,sites if not parent else (),verified=verified,expected_cik=parent.get("cik"),app_name=(out["identity"] or {}).get("app")) or report_row(row,name,sites,verified=verified,app_name=(out["identity"] or {}).get("app"))
@@ -549,7 +574,7 @@ class Desk:
                         body_words=norm(row["_text"])
                         exact_label=any(len(label)>=4 and f" {label} " in f" {body_words} "
                                         for label in {norm(full_name), alias, norm(lookup_name)} if label)
-                        if not exact_label:
+                        if not exact_label and not paired_alias:
                             continue
                     host=urlsplit(key).hostname if key else ""
                     first_party=(key in reviewed_commercial and bool(key)
@@ -575,7 +600,7 @@ class Desk:
                             if len(out["evidence"])>=8:
                                 break
                             continue
-                    if not (exact_name or exact_app or exact_brand):
+                    if not (exact_name or exact_app or exact_brand or paired_alias):
                         continue
                     if key and out["identity"]:
                         update=news_row(row,name,(out["identity"] or {}).get("app",name),sites,verified)
@@ -624,11 +649,12 @@ class Desk:
                     app_exact=len(full_app)>=5 and f" {full_app} " in f" {clean(hay)} "
                     short_app=app.split(":")[0].split("™")[0].split("®")[0].strip()
                     in_title=len(clean(short_app))>=8 and f" {clean(short_app)} " in f" {clean(row['title'])} "
-                    scope=short_app if app_exact or liveops_signal or (in_title and acquisition and not yield_signal) else lookup_name
+                    if paired_alias:short_app=brand
+                    scope=short_app if paired_alias or app_exact or liveops_signal or (in_title and acquisition and not yield_signal) else lookup_name
                     if verified:
                         kind=kind.replace("Potential monetization case","Historical monetization case").replace("Mixed: acquisition and monetization signals","Historical case: acquisition and monetization")
                     out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],"kind":kind,
-                        "scope":scope,"exact_app":app_exact or (exact_app and liveops_signal),"monetization":yield_signal,"acquisition":acquisition,"liveops_signal":liveops_signal,"liveops_hint":liveops_hint,
+                        "scope":scope,"exact_app":app_exact or paired_alias or (exact_app and liveops_signal),"monetization":yield_signal,"acquisition":acquisition,"liveops_signal":liveops_signal,"liveops_hint":liveops_hint,
                         "read_mode":row.get("read_mode","search preview"),"context_only":verified and not (yield_signal or acquisition or liveops_signal),"_text":row["_text"]})
                     if len(out["evidence"])>=8:
                         break
@@ -710,7 +736,7 @@ class Desk:
                     try:
                         out["searches"]+=1
                         response=client.fetch_articles(article_urls,
-                          f"Read the actual source for listed publisher {name} and exact target app {app} (base title {brand}); distinguish similarly named sequels and other portfolio titles. Extract the specific sentence naming the target app and its operating performance in a business review, or ad monetization evidence. For a LiveOps case, preserve exact player-paying-status segmentation, offer strategy, events, and the app name; do not treat IAP results as ad yield. Include the issuer's heading and period. Read recent verified product or ad-format announcements, or the relevant section of an earnings release or PDF. Extract title, reporting period/date, correct issuer, named publisher/app, and the exact commercial evidence (advertising revenue direction, premium or open programmatic volume, demand, ad formats, or historical case-study outcome). Preserve the relevant main-text sentences, not navigation or search snippets. Distinguish issuer-wide results from app-level results. If an interim report explicitly describes the exact game’s sustained long-term operations, preserve that sentence and reporting period; never confuse a sequel with the original. Do not infer current app performance.")
+                          f"Read the actual source for listed publisher {name} and exact target app {app} (base title {brand}); distinguish similarly named sequels and other portfolio titles. Extract the specific sentence naming the target app and its operating performance in a business review, or ad monetization evidence. Preserve the actual publisher brand and exact app name in the article, plus executed format or floor-price tests (including banners), historical outcome and product guardrails if described. For a LiveOps case, preserve exact player-paying-status segmentation, offer strategy, events, and the app name; do not treat IAP results as ad yield. Include the issuer's heading and period. Read recent verified product or ad-format announcements, or the relevant section of an earnings release or PDF. Extract title, reporting period/date, correct issuer, named publisher/app, and the exact commercial evidence (advertising revenue direction, premium or open programmatic volume, demand, ad formats, or historical case-study outcome). Preserve the relevant main-text sentences, not navigation or search snippets. Distinguish issuer-wide results from app-level results. If an interim report explicitly describes the exact game’s sustained long-term operations, preserve that sentence and reporting period; never confuse a sequel with the original. Do not infer current app performance.")
                         allowed={article_key(url) for url in article_urls}
                         seen=set()
                         for row in source_rows(response,article=True):

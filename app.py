@@ -132,7 +132,10 @@ with analysis_tab:
             st.link_button(item["title"], item["source"])
             st.caption(f"{item['kind']} · {item['scope']} · {item.get('read_mode','search preview')} · published {item['date'] or 'date not confirmed'}")
         if not r["evidence"]:
-            st.caption("No matching public article surfaced in this search. Other available evidence may still inform the opener.")
+            if stats.get("read"):
+                st.caption("Articles were found and read, but none passed the evidence check. See Article checks.")
+            else:
+                st.caption("No matching public article surfaced in this search. Other available evidence may still inform the opener.")
         if r.get("pitch"):
             rec=r["recommendation"]
             st.subheader(rec["angle"])
