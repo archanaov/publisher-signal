@@ -90,6 +90,10 @@ def parse_sellers(body,system):
     for record in records:
         if not isinstance(record,dict):raise ValueError("Invalid seller row")
         sid=record.get("seller_id");typ=record.get("seller_type")
+        # Some official files (notably Pangle) encode decimal account IDs
+        # as JSON integers. Match exact decimal text, never coerce strings,
+        # booleans, fractional/exponential numbers, or negative IDs.
+        if type(sid) is int and 0<=sid<10**250:sid=str(sid)
         if not isinstance(sid,str) or not re.fullmatch(r"[!-~]{1,250}",sid) or typ not in ("PUBLISHER","INTERMEDIARY","BOTH"):raise ValueError("Invalid seller row")
         confidential=record.get("is_confidential",0)
         if confidential not in (0,1,False,True,"0","1"):raise ValueError("Invalid confidentiality flag")

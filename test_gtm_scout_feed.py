@@ -29,6 +29,16 @@ class ScoutFeed(unittest.TestCase):
     def test_seed_count_and_disabled(self):
         self.assertEqual(len(f.STARTER),23)
         self.assertEqual(sum(x["approved"] for x in f.STARTER),0)
+    def test_exact_integer_seller_id_preserves_namespace_and_strings(self):
+        rows,count,_=f.parse_sellers(doc([row(123),row("00123"),row("456")]),SYS)
+        self.assertEqual(count,3)
+        self.assertEqual(set(rows),{f.ident_key(SYS,"123"),f.ident_key(SYS,"00123"),f.ident_key(SYS,"456")})
+        for bad in (True,-1,1.2,1.0,1e5,None):
+            with self.assertRaises(ValueError):f.parse_sellers(doc([row(bad)]),SYS)
+        with self.assertRaises(ValueError):
+            f.parse_sellers(doc([row(123),row("123","other.example.org")]),SYS)
+        rows,count,_=f.parse_sellers(doc([row(123),row("123")]),SYS)
+        self.assertEqual(count,1)
     def test_new_exact_pair_and_no_intermediary(self):
         self.app()
         n=Net({A:doc(BASE),B:doc(BASE)})
