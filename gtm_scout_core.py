@@ -34,7 +34,7 @@ class Net:
     def __init__(self,c,approved_hosts=None):
         self.approved_hosts=set(trusted() if approved_hosts is None else approved_hosts)
         self.c=c;self.rules={};self.stop=set();self.last={}
-    def raw(self,h,path):
+    def raw(self,h,path,max_bytes=3000000):
         if h in self.stop:raise ValueError('host stopped')
         count,last=self.c.execute('select count(*),max(t) from budget where t>?',(time.time()-86400,)).fetchone()
         if count>=60:raise ValueError('60 requests / rolling day exhausted')
@@ -58,21 +58,23 @@ class Net:
         try:
             conn.request('GET',path,headers={'User-Agent':'TapMindScout/1.0','Accept-Encoding':'identity'})
             r=conn.getresponse()
+            if r.getheader('X-Robots-Tag') and re.search(r'(?i)(?:^|[^a-z])(?:noai|noarchive)(?:$|[^a-z])',r.getheader('X-Robots-Tag')):raise ValueError('X-Robots-Tag restriction')
             if r.status==404 and path=='/robots.txt':return ''
             if r.status!=200:raise ValueError('HTTP '+str(r.status))
             if path=='/app-ads.txt' and r.headers.get_content_type()!='text/plain':raise ValueError('not text/plain')
             if r.getheader('Content-Range') or r.getheader('Content-Encoding','identity')!='identity':raise ValueError('partial or encoded')
             n=r.length
-            b=r.read(3000001)
-            if len(b)>3000000 or (n!=None and n!=len(b)) or (n==None and not r.chunked):raise ValueError('size or framing')
+            if n is not None and n>max_bytes:raise ValueError('feed exceeds byte bound')
+            b=r.read(max_bytes+1)
+            if len(b)>max_bytes or (n!=None and n!=len(b)) or (n==None and not r.chunked):raise ValueError('size or framing')
             return b.decode('utf-8-sig')
         finally:conn.close()
-    def get(self,url):
+    def get(self,url,max_bytes=3000000):
         h=host(url);path=url.split(h,1)[1]
         try:
             if h not in self.rules:self.rules[h]=self.raw(h,'/robots.txt')
             if not allowed(self.rules[h],path):raise ValueError('robots restriction')
-            return self.raw(h,path)
+            return self.raw(h,path,max_bytes) if max_bytes!=3000000 else self.raw(h,path)
         except Exception:
             self.stop.add(h);raise
 def ads(body):

@@ -1,0 +1,552 @@
+"""Bounded, private daily opportunity monitor. Public declarations are not live demand."""
+import hashlib,json,re,time,io,ijson,http.client
+from datetime import datetime,timezone
+from urllib.parse import urlsplit,parse_qs
+from domain_library import SOURCES,ascii_host
+import gtm_scout_core as core
+
+# Endpoint host is deliberately separate from the selling system domain.
+# These known public directory endpoints are review candidates, not proof
+# of permission or the correct canonical ad-system domain.
+DOCUMENTED={
+    "Google":("google.com",SOURCES["Google"],"https://support.google.com/authorizedbuyers/answer/9895942"),
+    "Index Exchange":("indexexchange.com","https://indexexchange.com/sellers.json","https://www.indexexchange.com/index-explains/protect-programmatic-campaigns-mfa-fraud/"),
+    "InMobi":("inmobi.com","https://www.inmobi.com/sellers.json","https://support.inmobi.com/monetize/a./supply-chain-transparency"),
+    "PubMatic":("pubmatic.com","https://pubmatic.com/sellers.json","https://pubmatic.com/blog/new-ad-quality-initiatives-cleaner-marketplace-supply-chain-object/"),
+}
+SECONDARY={
+    "Digital Turbine / Fyber":("fyber.com","https://www.digitalturbine.com/sellers.json"),
+    "BIGO":("bigo.sg","https://bigo.sg/sellers.json"),
+    "BidMachine":("bidmachine.io","https://bidmachine.io/sellers.json"),
+    "Mintegral":("mintegral.com","https://mintegral.com/sellers.json"),
+    "Pangle":("pangleglobal.com","https://www.pangleglobal.com/sellers.json"),
+}
+CANDIDATES={
+    "AppLovin":"applovin.com","Unity":"unity.com","ironSource":"ironsrc.com",
+    "Verve":"verve.com","PubNative":"pubnative.net","Magnite":"rubiconproject.com",
+    "Liftoff / Vungle":"vungle.com","Chartboost":"chartboost.com","Start.io":"start.io",
+    "Smaato":"smaato.com","MobileFuse":"mobilefuse.com","OpenX":"openx.com",
+    "Datawrkz":"datawrkz.com","Xapads":"xapads.com",
+}
+STARTER=[{"label":label,"url":url,"system":system,"approved":False,"status":"Deferred large feed; documented endpoint" if label=="Google" else "Documented endpoint, runtime preflight pending","documentation":doc} for label,(system,url,doc) in DOCUMENTED.items()]
+STARTER.extend({"label":label,"url":url,"system":system,"approved":False,"status":"Secondary candidate, namespace/endpoint review pending"} for label,(system,url) in SECONDARY.items())
+STARTER.extend({"label":label,"url":"https://"+("www." if system=="start.io" else "")+system+"/sellers.json","system":system,"approved":False,"status":"Candidate only, official endpoint and namespace unverified"} for label,system in CANDIDATES.items())
+MAX_FEEDS=30
+MAX_ROWS=30000
+MAX_TOTAL=300000
+FEED_BYTES=32_000_000
+DAY=86400
+ROLE_RE=re.compile(r"\b(?:ad[ -]?(?:ops|operations)|moneti[sz]ation|programmatic|yield management|ad mediation|header bidding)\b",re.I)
+
+def stamp(t=None):return datetime.fromtimestamp(time.time() if t is None else t,timezone.utc).isoformat(timespec="seconds")
+def valid_domain(d):
+    return isinstance(d,str) and ascii_host(d)==d and core.host("https://"+d)==d
+def public_url(url, path=None):
+    u=urlsplit(url)
+    if u.scheme!="https" or not u.hostname or not valid_domain(u.hostname) or u.username or u.password or u.port is not None or u.fragment or (path and not u.path.endswith(path)):
+        raise ValueError("Use exact public HTTPS source URL")
+    return url
+def ident_key(system,seller_id):
+    return hashlib.sha256((system+"\0"+seller_id).encode()).hexdigest()
+def init(c):
+    c.execute("CREATE TABLE IF NOT EXISTS scout_state(k text primary key,data text)")
+def get(c,k,default):
+    r=c.execute("select data from scout_state where k=?",(k,)).fetchone()
+    return json.loads(r[0]) if r else default
+def put(c,k,v):
+    c.execute("insert or replace into scout_state values(?,?)",(k,json.dumps(v,separators=(",",":"),ensure_ascii=True)))
+def feed_id(w):
+    return hashlib.sha256((w["system"]+"\0"+w["url"]).encode()).hexdigest()[:24]
+def watches(c):
+    return get(c,"watches",STARTER)
+def save_watches(c,rows):
+    if len(rows)>MAX_FEEDS:raise ValueError("30 monitored endpoints maximum")
+    result=[];seen=set();systems=set()
+    for w in rows:
+        label=str(w["label"]).strip();url=public_url(str(w["url"]).strip(),"/sellers.json")
+        system=str(w.get("system","")).strip().lower();approved=w.get("approved") is True
+        if not label or len(label)>100 or urlsplit(url).query or (system and not valid_domain(system)) or (approved and not system):raise ValueError("Supply reviewed ad-system domain and exact feed URL")
+        if url in seen or (system and system in systems):raise ValueError("Duplicate endpoint or ad-system domain")
+        seen.add(url);systems.add(system)
+        result.append(dict(label=label,url=url,system=system,approved=approved,status=str(w.get("status","Operator reviewed source" if approved else "Pending review"))[:150],documentation=str(w.get("documentation",""))[:500]))
+    put(c,"watches",result)
+def parse_sellers(body,system):
+    """Require complete parse and reject conflicting IDs; retain no raw seller ID/name."""
+    # ijson iterates completed records rather than allocating the full decoded list.
+    stream=io.BytesIO(body.encode("utf-8") if isinstance(body,str) else body)
+    rows={};seen={};excluded=set()
+    # A sellers object named item, repeated sellers arrays, and truncated JSON
+    # must not produce comparable snapshots. Validate top-level array exactly once.
+    events=ijson.parse(stream)
+    if next(events,None)!=("","start_map",None):raise ValueError("Invalid feed root")
+    declared=0
+    for prefix,event,value in events:
+        if prefix=="" and event=="map_key" and value=="sellers":declared+=1
+        if prefix=="sellers" and event not in ("start_array","end_array"):raise ValueError("Invalid sellers array")
+    if declared!=1:raise ValueError("Expected exactly one sellers array")
+    stream.seek(0)
+    try:records=ijson.items(stream,"sellers.item")
+    except (ValueError,ijson.JSONError) as e:raise ValueError("Invalid JSON feed") from e
+    for record in records:
+        if not isinstance(record,dict):raise ValueError("Invalid seller row")
+        sid=record.get("seller_id");typ=record.get("seller_type")
+        if not isinstance(sid,str) or not re.fullmatch(r"[!-~]{1,250}",sid) or typ not in ("PUBLISHER","INTERMEDIARY","BOTH"):raise ValueError("Invalid seller row")
+        confidential=record.get("is_confidential",0)
+        if confidential not in (0,1,False,True,"0","1"):raise ValueError("Invalid confidentiality flag")
+        private=confidential in (1,True,"1")
+        d=record.get("domain","")
+        # Confidential records are never stored or announced; BOTH is ambiguous.
+        if not isinstance(d,str):raise ValueError("Invalid seller domain")
+        d=ascii_host(d) if d else ""
+        key=ident_key(system,sid)
+        value=(typ,private,d if not private else "")
+        if key in seen and seen[key]!=value:raise ValueError("Conflicting duplicate seller identifier")
+        seen[key]=value
+        if len(seen)>MAX_TOTAL:raise ValueError("Feed exceeds bounded total row cap")
+        if typ!="PUBLISHER" or private or not d:
+            excluded.add(key);continue
+        try:
+            if not valid_domain(d):excluded.add(key);continue
+        except ValueError:excluded.add(key);continue
+        rows[key]=d
+        if len(rows)>MAX_ROWS:raise ValueError("Feed exceeds bounded eligible row cap; no comparison")
+    if not rows:raise ValueError("No comparable public publisher sellers; no comparison")
+    return rows,len(seen),excluded
+def compare(previous,current,count,excluded=()):
+    if previous is None:return {"added":[],"removed":[],"changed":[],"pending":{}}
+    old=previous["rows"]
+    if count<previous["count"]*.70 or len(current)<len(old)*.70:raise ValueError("Large unexpected contraction; preserve prior baseline")
+    pending={k:d for k,d in previous.get("pending",{}).items() if k not in excluded}
+    added=[];removed=[];changed=[]
+    for key,d in current.items():
+        if key in pending:pending.pop(key)
+        elif key not in old:added.append((key,d))
+        elif old[key]!=d:changed.append((key,d))
+    for key,d in old.items():
+        if key not in current and key not in excluded:pending[key]=d
+    for key,d in previous.get("pending",{}).items():
+        if key not in current and key not in excluded:pending.pop(key,None);removed.append((key,d))
+    return dict(added=added,removed=removed,changed=changed,pending=pending)
+def make_card(kind,label,entity,source,observed,**kwargs):
+    # Key includes actual source+event identity, not date for repeat sightings.
+    card={"kind":kind,"label":label,"company":entity,"source":source,"observed":observed,
+          "app":"","bundle":"","role":"Ad monetization / programmatic","person":"","qualification":"Needs evidence",**kwargs}
+    return card
+def cards(c):return get(c,"cards",[])
+def append_cards(c,new):
+    old=cards(c);keys={(x["kind"],x["source"],x.get("event",""),x.get("bundle","")) for x in old}
+    for x in new:
+        k=(x["kind"],x["source"],x.get("event",""),x.get("bundle",""))
+        if k not in keys:old.append(x);keys.add(k)
+    put(c,"cards",old[-1500:])
+def apps(c):
+    return get(c,"apps",{})
+def add_app(c,identity,store_id):
+    source=public_url(identity["source"]);u=urlsplit(source)
+    if store_id.isdigit():
+        exact=u.hostname=="apps.apple.com" and u.path.rstrip("/").endswith("/id"+store_id)
+    else:
+        exact=bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+",store_id)) and u.hostname=="play.google.com" and u.path=="/store/apps/details" and parse_qs(u.query).get("id")==[store_id]
+    if not exact or not identity.get("publisher") or not identity.get("app") or identity.get("availability_unverified"):raise ValueError("Exact verified current store listing required")
+    links=[x["url"] for x in identity.get("website_links",[]) if x.get("role","").lower() in {"developer website","website","developer site","developer"}]
+    # Do not accept privacy-policy/support-only or unrelated third party links.
+    if not links:raise ValueError("Verified store-linked developer website required")
+    website=public_url(links[0]);h=urlsplit(website).hostname
+    if h in {"play.google.com","apps.apple.com","facebook.com","linkedin.com","github.com","sites.google.com"}:raise ValueError("Not a dedicated developer domain")
+    current=apps(c)
+    if len(current)>=150 and store_id not in current:raise ValueError("150 tracked apps maximum")
+    old=current.get(store_id,{})
+    ad_source=source if identity.get("ads_disclosed") is True else ""
+    if identity.get("website_ads_documented") is True and identity.get("website_ad_source"):
+        evidence=public_url(identity["website_ad_source"])
+        if urlsplit(evidence).hostname==h:ad_source=evidence
+    ad_at=stamp() if ad_source else ""
+    if not ad_source and old.get("domain")==h and old.get("company")==identity["publisher"] and core.recent(old.get("ad_evidence_at","")):
+        ad_source=old.get("ad_evidence","");ad_at=old.get("ad_evidence_at","")
+    current[store_id]=dict(app=identity["app"],company=identity["publisher"],store=source,website=website,domain=h,observed=stamp(),ad_evidence=ad_source,ad_evidence_at=ad_at)
+    put(c,"apps",current)
+def import_app_watchlist(c,raw):
+    """Explicit operator-reviewed exact store→website evidence; private only.
+    No data from employer systems and no live calls on import."""
+    import csv
+    if not isinstance(raw,str) or len(raw)>200_000:raise ValueError("Watchlist size")
+    rows=list(csv.DictReader(io.StringIO(raw.lstrip("\ufeff"))))
+    required={"app_id","app","publisher","store_url","developer_url","reviewed_date","verified"}
+    if not 1<=len(rows)<=100 or set(rows[0])!=required:raise ValueError("Use exact app-watchlist CSV template")
+    with c:
+        for r in rows:
+            if r["verified"].strip().upper()!="YES" or not core.recent(r["reviewed_date"]):raise ValueError("Fresh verification required")
+            add_app(c,{"app":r["app"],"publisher":r["publisher"],"source":r["store_url"],"website_links":[{"role":"website","url":r["developer_url"]}]},r["app_id"].strip())
+    return len(rows)
+
+def parse_appads(body,system):
+    # Existing strict parser verifies all rows, not truncated or invalid files.
+    matched={}
+    conflicts=set()
+    for d,s,rel in (x.split(" ") for x in core.ads(body)):
+        if d!=system:continue
+        key=ident_key(d,s)
+        if key in matched and matched[key]!=rel:conflicts.add(key)
+        matched[key]=rel
+    return {k:v for k,v in matched.items() if k not in conflicts}
+def run_daily(c,net=None,clock=None,max_checks=8):
+    now=time.time() if clock is None else clock
+    if not 1<=max_checks<=30:raise ValueError("Bound 1–30 feeds per invocation")
+    init(c);approved=[w for w in watches(c) if w["approved"]];state=get(c,"attempts",{})
+    out={"checked":[],"errors":{},"deferred":[]}
+    n=net or core.Net(c,{urlsplit(x["url"]).hostname for x in approved}|{a["domain"] for a in apps(c).values()})
+    due=[w for w in approved if now-state.get(feed_id(w),{}).get("at",0)>=DAY]
+    due.sort(key=lambda w:state.get(feed_id(w),{}).get("at",0))
+    # Shared quota ledger applies to both legacy BA and new daily work.
+    for w in due[:max_checks]:
+        if c.execute("select count(*) from budget where t>?",(time.time()-DAY,)).fetchone()[0] >=50:
+            out["deferred"].append(w["label"]);break
+        key=feed_id(w);state[key]={"at":now,"status":"in-flight"};put(c,"attempts",state);c.commit()
+        prior=get(c,"feed:"+key,None)
+        try:
+            payload=n.get(w["url"],FEED_BYTES) if isinstance(n,core.Net) else n.get(w["url"])
+            rows,count,excluded=parse_sellers(payload,w["system"])
+            delta=compare(prior,rows,count,excluded)
+            fresh=dict(rows=rows,count=count,pending=delta["pending"],at=stamp(now))
+            events=[]
+            # New domain declarations are research leads; exact app joins are separate.
+            for k,d in delta["added"][:100]:
+                events.append(make_card("New publisher seller declaration",w["label"],d,w["url"],stamp(now),event=k,reason="New public publisher seller identifier. Verify official company/store and relevant app inventory; no live relationship inferred."))
+            for k,d in delta["changed"][:100]:
+                events.append(make_card("Seller domain changed",w["label"],d,w["url"],stamp(now),event=k+":"+d,reason="Public declaration changed; re-verify identity."))
+            for k,d in delta["removed"][:100]:
+                events.append(make_card("Declaration absent twice",w["label"],d,w["url"],stamp(now),event=k,reason="Absent from two comparable valid reads; no evidence of partnership termination."))
+            app_rows=apps(c)
+            # Exact join only for registered store-linked domain with a new public ID.
+            pending_joins=dict(prior.get("pending_joins",{})) if prior else {}
+            pending_joins.update(dict(delta["added"]))
+            pending_joins={k:d for k,d in pending_joins.items() if rows.get(k)==d}
+            changed=pending_joins.copy()
+            join_attempts=dict(prior.get("join_attempts",{})) if prior else {}
+            for app_id,a in app_rows.items():
+                matching={k for k,d in changed.items() if d==a["domain"] and join_attempts.get(k+":"+app_id,0)<3}
+                if not matching:continue
+                if c.execute("select count(*) from budget where t>?",(time.time()-DAY,)).fetchone()[0] >=50:break
+                source="https://"+a["domain"]+"/app-ads.txt"
+                for k in matching:join_attempts[k+":"+app_id]=join_attempts.get(k+":"+app_id,0)+1
+                try:
+                    p=parse_appads(n.get(source),w["system"])
+                except Exception:continue
+                for k in sorted(matching & p.keys()):
+                    join_attempts[k+":"+app_id]=3
+                    a["ad_evidence"]=source;a["ad_evidence_at"]=stamp(now)
+                    app_rows[app_id]=a
+                    events.append(make_card("New exact app-domain authorization",w["label"],a["company"],source,stamp(now),event=k,app=a["app"],bundle=app_id,store=a["store"],seller_source=w["url"],relationship=p[k],programmatic_evidence=source,reason="New seller declaration and exact ad-system/ID authorization match. The developer-domain file may cover multiple apps; live demand and placement are unconfirmed."))
+            # Keep bounded pending joins so newly tracked apps can be connected later.
+            fresh["pending_joins"]=dict(list(pending_joins.items())[-1000:])
+            fresh["join_attempts"]={key:v for key,v in join_attempts.items() if key.split(":",1)[0] in fresh["pending_joins"]}
+            with c:
+                put(c,"feed:"+key,fresh);put(c,"apps",app_rows);append_cards(c,events)
+                state[key]={"at":now,"status":"baseline" if not prior else "compared","count":count,"eligible":len(rows),"added":len(delta["added"]),"removed":len(delta["removed"]),"changed":len(delta["changed"]),"reported":len(events)}
+                put(c,"attempts",state)
+            out["checked"].append(w["label"])
+        except (ValueError,OSError,TimeoutError,ijson.JSONError,http.client.HTTPException) as e:
+            state[key]={"at":now,"status":"failed; baseline untouched","error":str(e)[:180]};put(c,"attempts",state);c.commit();out["errors"][w["label"]]=str(e)[:180]
+    out["deferred"]+= [w["label"] for w in due[max_checks:]]
+    return out
+
+def actionable(card):
+    """The main feed is commercial-ad opportunities only, not a generic app feed."""
+    kind=card.get("kind","")
+    if kind=="New exact app-domain authorization":
+        return bool(card.get("bundle") and card.get("seller_source") and card.get("programmatic_evidence") and card.get("relationship") in {"DIRECT","RESELLER"})
+    if kind in {"Observed chart rise","Verified recent release","Recent verified release"}:
+        return bool(card.get("bundle") and card.get("programmatic_evidence"))
+    if kind in {"Current relevant opening (first seen)","New relevant opening (first seen)"}:
+        return bool(card.get("ownership_source") and ROLE_RE.search(card.get("role","")))
+    if kind=="Official dated monetization appointment":
+        return bool(card.get("person") and card.get("publication_date") and ROLE_RE.search(card.get("role","")))
+    if kind=="Recent official commercial news":
+        return bool(card.get("publication_date") and card.get("programmatic_evidence"))
+    return False
+
+def legacy_cards(c):
+    """Expose previously verified source-backed chart/release/hiring only, no guessed POCs."""
+    hist=core.history(c);out=[];tracked=apps(c)
+    for r in hist:
+        for app_id,a in r.get("apps",{}).items():
+            if not a.get("artist") or not a.get("store") or not core.recent(r.get("at","")):continue
+            verified=tracked.get(app_id,{})
+            ad_source=verified.get("ad_evidence","") if verified.get("company")==a.get("publisher") and core.recent(verified.get("ad_evidence_at","")) else ""
+            if core.recent(a.get("launch","")):
+                out.append(make_card("Recent verified release","Apple lookup",a["publisher"],a["store"],r["at"],app=a["name"],bundle=app_id,event=a["launch"],programmatic_evidence=ad_source,reason="New release. Check actual ad inventory and GEO."))
+            if a.get("climb",0)>=3 and r.get("chart"):
+                out.append(make_card("Observed chart rise","Store chart",a["publisher"],r["chart"],r["at"],app=a["name"],bundle=app_id,event=r.get("updated",""),programmatic_evidence=ad_source,reason=f"Chart rank rose {a['climb']} places; not confirmed traffic."))
+            # Legacy custom board requires verified company-to-board link, not just a token.
+    return out
+
+def check_chart(c,net,country="in",clock=None):
+    """Official Apple chart + exact batched lookup; first observation is not rise."""
+    t=time.time() if clock is None else clock
+    if not re.fullmatch("[a-z]{2}",country):raise ValueError("Store country")
+    key="chart:"+country;old=get(c,key,None)
+    attempts=get(c,"aux_attempts",{})
+    if t-attempts.get(key,0)<DAY:return "not due"
+    attempts[key]=t;put(c,"aux_attempts",attempts);c.commit()
+    u=f"https://rss.marketingtools.apple.com/api/v2/{country}/apps/top-free/25/apps.json"
+    f=json.loads(net.get(u))["feed"];lst=f["results"]
+    ids=[str(a["id"]) for a in lst]
+    if f["country"].lower()!=country or len(ids)!=25 or len(set(ids))!=25 or any(not re.fullmatch(r"\d{5,15}",i) for i in ids):
+        raise ValueError("Incomplete chart")
+    updated=f["updated"]
+    ranks={i:n for n,i in enumerate(ids,1)}
+    # Lookup only top recent/rising app candidates, all from specific official IDs.
+    candidates=[i for i in ids if old and updated!=old["updated"] and i in old["ranks"] and old["ranks"][i]-ranks[i]>=3]
+    for a in lst:
+        i=str(a["id"])
+        if core.recent(a.get("releaseDate","")) and i not in candidates:candidates.append(i)
+    candidates=candidates[:10]
+    if candidates:
+        lookup=f"https://itunes.apple.com/lookup?id={','.join(candidates)}&country={country}"
+        b=json.loads(net.get(lookup))
+        cards_new=[]
+        byid={str(a["trackId"]):a for a in b.get("results",[]) if "trackId" in a}
+        if not set(candidates)<=byid.keys():raise ValueError("Incomplete candidate lookup; preserve chart baseline")
+        tracked=apps(c)
+        for i in candidates:
+            a=byid.get(i)
+            if not a:continue
+            source=a.get("trackViewUrl","")
+            try:
+                if urlsplit(public_url(source)).hostname!="apps.apple.com" or not urlsplit(source).path.rstrip("/").endswith("/id"+i):continue
+                name=a["trackName"];publisher=a["artistName"]
+                if not name or not publisher:continue
+            except (KeyError,ValueError):continue
+            verified=tracked.get(i,{})
+            ad_source=verified.get("ad_evidence","") if verified.get("company")==publisher and core.recent(verified.get("ad_evidence_at","")) else ""
+            delta=old["ranks"][i]-ranks[i] if old and i in old["ranks"] and updated!=old["updated"] else 0
+            if delta>=3:cards_new.append(make_card("Observed chart rise",country.upper()+" store chart",publisher,u,stamp(t),app=name,bundle=i,store=source,event=updated,programmatic_evidence=ad_source,reason=f"Rose {delta} places in this store chart; not actual traffic."))
+            release=a.get("releaseDate","")[:10]
+            if core.recent(release):cards_new.append(make_card("Verified recent release","Official Apple lookup",publisher,source,stamp(t),app=name,bundle=i,event=release,programmatic_evidence=ad_source,reason="Recent app release; verify ad model and regional demand before outreach."))
+            if a.get("sellerUrl"):
+                try:add_app(c,dict(app=name,publisher=publisher,source=source,website_links=[{"role":"website","url":a["sellerUrl"]}]),i)
+                except ValueError:pass
+        append_cards(c,cards_new)
+    put(c,key,{"ranks":ranks,"updated":updated,"at":stamp(t)});c.commit()
+    return "baseline" if not old else "compared"
+
+def check_jobs(c,net,board,clock=None):
+    """A reviewed first-party company careers page and its exact linked board.
+    Do not treat a job posting as a named employee."""
+    t=time.time() if clock is None else clock
+    token=board.get("token","")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,75}",token) or not board.get("approved") or not board.get("company"):raise ValueError("Reviewed company board required")
+    company_url=public_url(board["company_url"])
+    key="jobs:"+token;attempts=get(c,"aux_attempts",{})
+    if t-attempts.get(key,0)<DAY:return "not due"
+    attempts[key]=t;put(c,"aux_attempts",attempts);c.commit()
+    careers=net.get(company_url)
+    # Require exact board link in the live official company page before querying board.
+    if not re.search(r"https://(?:boards|job-boards)(?:\.eu)?\.greenhouse\.io/"+re.escape(token)+r"(?=[/\s\"'<]|$)",careers):
+        raise ValueError("Company page did not corroborate this board link")
+    u="https://boards-api.greenhouse.io/v1/boards/"+token+"/jobs"
+    data=json.loads(net.get(u))
+    if not isinstance(data.get("jobs"),list):raise ValueError("Incomplete job listing")
+    current={}
+    for j in data["jobs"]:
+        if not ROLE_RE.search(j.get("title","")):continue
+        url=public_url(j["absolute_url"])
+        path=urlsplit(url).path
+        if not re.fullmatch(r"/"+re.escape(token)+r"/jobs/"+str(j["id"])+r"/?",path) or urlsplit(url).hostname not in ("boards.greenhouse.io","job-boards.greenhouse.io","job-boards.eu.greenhouse.io"):continue
+        current[str(j["id"])]=dict(title=j["title"],source=url,updated=j["updated_at"][:10])
+    old=get(c,key,None)
+    if old is None: # first sight, not newly created posting
+        new=[(i,x,"Current relevant opening (first seen)") for i,x in current.items() if core.recent(x["updated"])]
+    else:new=[(i,x,"New relevant opening (first seen)") for i,x in current.items() if i not in old]
+    append_cards(c,[make_card(kind,board["company"],board["company"],x["source"],stamp(t),event=i,role=x["title"],reason="Official recruiting evidence; open role, not an employee or confirmed monetization change.",ownership_source=company_url) for i,x,kind in new])
+    put(c,key,current);c.commit()
+    return "baseline" if old is None else "compared"
+
+def appointment(body,title,company):
+    """Only explicit, named and recent first-party announcement, not a profile/current role claim."""
+    role=r"(?:(?:Senior |Global |Regional )?(?:Head|Director|Manager|Vice President|VP|Lead|Chief) (?:of |for )?(?:Ad(?:vertising)? (?:Moneti[sz]ation|Operations|Sales|Technology)|Programmatic(?: Advertising| Sales)?|Moneti[sz]ation|AdTech))"
+    person=r"[A-Z][a-zA-ZÀ-ÖØ-öø-ÿ’'\-]{1,39}(?:\s+[A-Z][a-zA-ZÀ-ÖØ-öø-ÿ’'\-]{1,39}){1,3}"
+    for pattern in (r"\b(?:appointed|named|promoted)\s+(?P<name>"+person+r")\s+(?:as |to(?: the role of)? )(?P<role>"+role+r")\b",
+                    r"\b(?P<name>"+person+r")\s+(?:joins|joined)\s+"+re.escape(company)+r"\s+as\s+(?P<role>"+role+r")\b"):
+        for m in re.finditer(pattern,body):
+            name,designation=m["name"],m["role"]
+            if name.casefold() not in title.casefold():continue
+            return name,designation
+    return None
+
+def check_news(c,net,watch,clock=None):
+    """Operator-reviewed official RSS/Atom; require a read same-host article and
+    app/publisher + explicit commercial event. A dated appointment is not a
+    verified current employment record."""
+    import xml.etree.ElementTree as ET
+    import email.utils
+    from html.parser import HTMLParser
+    t=time.time() if clock is None else clock
+    u=public_url(watch["url"])
+    if not watch.get("approved") or not watch.get("company"):raise ValueError("Reviewed official RSS required")
+    h=urlsplit(u).hostname
+    key="news:"+hashlib.sha256(u.encode()).hexdigest()[:24]
+    a=get(c,"aux_attempts",{})
+    if t-a.get(key,0)<DAY:return "not due"
+    a[key]=t;put(c,"aux_attempts",a);c.commit()
+    raw=net.get(u)
+    if re.search(r"<!DOCTYPE|<!ENTITY",raw,re.I):raise ValueError("XML entities prohibited")
+    root=ET.fromstring(raw)
+    items=root.findall("./channel/item") or root.findall("{http://www.w3.org/2005/Atom}entry")
+    if not items:raise ValueError("No comparable news feed articles")
+    seen=set(get(c,key,[]));new_seen=seen.copy();events=[]
+    class Body(HTMLParser):
+        def __init__(self):super().__init__();self.parts=[];self.skip=0
+        def handle_starttag(self,tag,attrs):
+            if tag in {"script","style","nav","footer"}:self.skip+=1
+        def handle_endtag(self,tag):
+            if tag in {"script","style","nav","footer"}:self.skip=max(0,self.skip-1)
+        def handle_data(self,data):
+            if not self.skip:self.parts.append(data)
+    def field(item,name):
+        x=item.find(name)
+        if x is None:x=item.find("{http://www.w3.org/2005/Atom}"+name)
+        return "" if x is None else (x.text or x.attrib.get("href") or "")
+    for item in items[:60]:
+        link=field(item,"link");title=field(item,"title");dated=field(item,"pubDate") or field(item,"published") or field(item,"updated")
+        if not dated or not title or not link:continue
+        try:
+            try:day=email.utils.parsedate_to_datetime(dated).date().isoformat()
+            except (ValueError,TypeError):day=datetime.fromisoformat(dated.replace("Z","+00:00")).date().isoformat()
+            if not core.recent(day) or urlsplit(public_url(link)).hostname!=h or link in seen:continue
+        except (ValueError,TypeError):continue
+        if not re.search(r"\b(?:monetization|monetisation|ad revenue|advertising|programmatic|partnership|appointed|joins|launch(?:es|ed)?|funding|quarterly)\b",title,re.I):continue
+        if len(events)>=3:break
+        try:
+            parser=Body();parser.feed(net.get(link));body=" ".join(parser.parts)
+        except (OSError,ValueError):continue
+        company=watch["company"]
+        if len(company)<4 or not re.search(r"\b"+re.escape(company)+r"\b",body,re.I):continue
+        if not re.search(r"\b(?:ad revenue|ad monetization|ad monetisation|programmatic|advertising revenue|ad demand|ad operations|advertising partnership|ad tech)\b",body,re.I):continue
+        # No name extraction from ambiguous prose or titles. The official
+        # dated article supplies the role and exact source for a human/current
+        # employment verification step.
+        role="Ad monetization / programmatic"
+        match=ROLE_RE.search(body)
+        if match:role=match[0]
+        appointed=appointment(body,title,company)
+        if appointed:
+            name,designation=appointed
+            events.append(make_card("Official dated monetization appointment",company,company,link,stamp(t),event=day,role=designation,person=name,reason=f"Official announcement dated {day}; role as of publication only. Recheck current employment before contacting.",publication_date=day))
+        else:
+            events.append(make_card("Recent official commercial news",company,company,link,stamp(t),event=day,role=role,reason=f"{title[:160]} ({day}). Verify specific scope and current decision-maker; no inferred revenue or relationship.",publication_date=day,programmatic_evidence=link))
+        new_seen.add(link)
+    append_cards(c,events);put(c,key,sorted(new_seen)[-500:]);c.commit()
+    return "checked"
+
+def daily(c,clock=None,net=None,max_checks=8):
+    """One resumable bounded command, independent of Streamlit sessions."""
+    init(c)
+    t=time.time() if clock is None else clock
+    approved=[w for w in watches(c) if w["approved"]]
+    boards=get(c,"job_watches",[]);news=get(c,"news_watches",[])
+    hosts={urlsplit(w["url"]).hostname for w in approved+news if w["approved"]}
+    hosts|={a["domain"] for a in apps(c).values()}
+    hosts|={urlsplit(b["company_url"]).hostname for b in boards if b["approved"]}
+    n=net or core.Net(c,hosts)
+    out=run_daily(c,n,t,max_checks);out["aux"]={}
+    remaining=lambda:c.execute("select count(*) from budget where t>?",(time.time()-DAY,)).fetchone()[0]<=54
+    # A 30-feed universe may fill the entire request allowance; rotate due
+    # sellers and explicitly report deferred lanes rather than exceed quota.
+    for country in get(c,"chart_countries",["in"]):
+        if not remaining():break
+        try:out["aux"]["chart "+country]=check_chart(c,n,country,t)
+        except Exception as e:out["aux"]["chart "+country]="failed: "+str(e)[:150]
+    for b in boards:
+        if not remaining():break
+        if not b.get("approved"):continue
+        try:out["aux"]["jobs "+b["company"]]=check_jobs(c,n,b,t)
+        except Exception as e:out["aux"]["jobs "+b["company"]]="failed: "+str(e)[:150]
+    for w in news:
+        if not remaining():break
+        if not w.get("approved"):continue
+        try:out["aux"]["news "+w["company"]]=check_news(c,n,w,t)
+        except Exception as e:out["aux"]["news "+w["company"]]="failed: "+str(e)[:150]
+    put(c,"last_run",{"at":stamp(t),"result":out});c.commit()
+    return out
+
+def daily_export(c,issued=None):
+    """Read-only dashboard feed. Full private checkpoint remains the runner's source of truth."""
+    t=time.time() if issued is None else issued
+    payload={"version":1,"issued":t,"cards":cards(c),"last_run":get(c,"last_run",{}),
+             "attempts":get(c,"attempts",{}),"watches":watches(c),
+             "budget":[x[0] for x in c.execute("select t from budget where t>? order by t",(t-DAY,))]}
+    raw=json.dumps(payload,ensure_ascii=True,separators=(",",":")).encode()
+    if len(raw)>4_000_000:raise ValueError("Feed export exceeds cap")
+    return raw
+
+def import_daily(c,raw,clock=None):
+    """Import trusted personal feed + ledger only; never replace legacy records or
+    local snapshots. Switch hosted network routines to external-runner mode.
+    No network action is performed here."""
+    from collections import Counter
+    t=time.time() if clock is None else clock
+    if not isinstance(raw,bytes) or len(raw)>4_000_000:raise ValueError("Feed import size")
+    d=json.loads(raw)
+    if not isinstance(d,dict) or set(d)!={"version","issued","cards","last_run","attempts","watches","budget"} or d["version"]!=1:raise ValueError("Unsupported daily feed format")
+    issued=d["issued"]
+    if type(issued) not in (float,int) or not 0<issued<=t+60:raise ValueError("Invalid feed timestamp")
+    prior=get(c,"external_feed",{})
+    if issued<prior.get("issued",0):raise ValueError("Stale dashboard feed")
+    if not isinstance(d["cards"],list) or len(d["cards"])>1500 or not isinstance(d["attempts"],dict) or len(d["attempts"])>MAX_FEEDS or not isinstance(d["watches"],list) or len(d["watches"])>MAX_FEEDS or not isinstance(d["last_run"],dict):raise ValueError("Invalid dashboard feed shape")
+    for x in d["cards"]:
+        if not isinstance(x,dict) or not all(k in x for k in ("kind","label","company","source","observed","reason")) or any(not isinstance(v,str) or len(v)>2000 for v in x.values()):raise ValueError("Invalid card")
+        for k in ("source","seller_source","store","ownership_source","programmatic_evidence"):
+            if x.get(k):public_url(x[k])
+        if x.get("bundle") and not re.fullmatch(r"(?:\d{5,15}|[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)",x["bundle"]):raise ValueError("Invalid exact app identifier")
+        if x.get("person") and x["kind"]!="Official dated monetization appointment":raise ValueError("Unexpected named contact")
+    if not isinstance(d["budget"],list) or len(d["budget"])>60 or any(type(x) not in (int,float) or not issued-DAY<x<=issued+60 for x in d["budget"]):raise ValueError("Invalid rolling budget")
+    # Never decrease local accounting; repeated import is idempotent even if
+    # several actual calls share an identical timestamp.
+    incoming=Counter(d["budget"]);local=Counter(x[0] for x in c.execute("select t from budget where t>?",(issued-DAY,)))
+    missing=list((incoming-local).elements())
+    with c:
+        c.executemany("insert into budget values(?)",[(x,) for x in missing])
+        append_cards(c,d["cards"])
+        # External source status displayed separately, no authorization or
+        # local snapshot/config overwrite and no local network calls enabled.
+        put(c,"external_feed",{"issued":issued,"last_run":d["last_run"],"attempts":d["attempts"],"watches":d["watches"]})
+    return {"cards":len(cards(c)),"added_ledger":len(missing)}
+
+if __name__=="__main__":
+    import argparse
+    from gtm_scout_tab import exclusive,private_db,backup
+    from pathlib import Path
+    import os
+    p=argparse.ArgumentParser(description="Private Scout daily runner; no automatic scheduling or external upload.")
+    p.add_argument("--db",required=True)
+    p.add_argument("--run",action="store_true",help="Run one bounded due check")
+    p.add_argument("--configure-reviewed",action="store_true",help="Private configuration only: enable three documented sources for runtime robots preflight, defer large Google; no requests")
+    p.add_argument("--checkpoint",required=True)
+    p.add_argument("--dashboard-feed",help="Optional private dashboard JSON export")
+    p.add_argument("--current-ledger",action="store_true",help="Confirm this is the sole current checkpoint; no unknown later calls")
+    args=p.parse_args()
+    if not args.current_ledger:raise SystemExit("Explicit latest ledger confirmation required")
+    path=Path(args.db)
+    if Path(args.checkpoint).exists() or (args.dashboard_feed and Path(args.dashboard_feed).exists()):raise SystemExit("Choose new output paths before running")
+    if not path.is_file() or path.is_symlink():raise SystemExit("Existing private Scout DB required")
+    if args.configure_reviewed and args.run:raise SystemExit("Configure first without network; run separately after budget permits")
+    with exclusive(path),private_db(path) as c:
+        if args.configure_reviewed:
+            current=watches(c)
+            for watch in current:
+                if watch["label"] in {"InMobi","PubMatic","Index Exchange"} and DOCUMENTED.get(watch["label"],())[:2]==(watch["system"],watch["url"]):
+                    watch["approved"]=True;watch["status"]="Official endpoint approved for runtime preflight; not yet accessed"
+                elif watch["label"]=="Google" and DOCUMENTED["Google"][:2]==(watch["system"],watch["url"]):
+                    watch["approved"]=False;watch["status"]="Deferred: large feed outside current verified network bounds"
+            with c:save_watches(c,current)
+        result=daily(c,max_checks=30) if args.run else {"status":"configured reviewed sources; export only" if args.configure_reviewed else "export only"}
+        # Omit raw evidence and IDs from terminal output.
+        print(json.dumps(result))
+        dest=Path(args.checkpoint)
+        if dest.exists():raise SystemExit("Choose a new checkpoint filename")
+        fd=os.open(dest,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+        with os.fdopen(fd,"wb") as f:f.write(backup(c))
+        if args.dashboard_feed:
+            fd=os.open(Path(args.dashboard_feed),os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+            with os.fdopen(fd,"wb") as f:f.write(daily_export(c))

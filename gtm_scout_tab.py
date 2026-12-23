@@ -9,9 +9,10 @@ import tempfile
 import time
 from pathlib import Path
 import gtm_scout_core as core
+import gtm_scout_feed as feed
 
-MAX_BACKUP=8_000_000
-TABLES={'budget':('t',),'runs':('data',),'reviews':('id','data'),'evidence':('id','kind','url','day','data')}
+MAX_BACKUP=32_000_000
+TABLES={'budget':('t',),'runs':('data',),'reviews':('id','data'),'evidence':('id','kind','url','day','data'),'scout_state':('k','data')}
 
 def init_path():
     p=Path(os.environ.get("GTM_SCOUT_DB",str(Path.home()/".publisher_signal_private"/"gtm-scout.sqlite")))
@@ -24,6 +25,7 @@ def init_path():
 @contextlib.contextmanager
 def private_db(path):
     c=core.db(path)
+    feed.init(c);c.commit()
     try:
         with c:yield c
     finally:c.close()
@@ -63,6 +65,19 @@ def backup(c):
         finally:out.close()
         return p.read_bytes()
 
+def validate_state(k,d):
+    if k in ("watches","cards","job_watches","news_watches","chart_countries") or k.startswith("news:"):
+        if not isinstance(d,list):raise ValueError("Invalid Scout state")
+    elif not isinstance(d,dict):raise ValueError("Invalid Scout state")
+    if not (k in ("watches","cards","job_watches","news_watches","chart_countries","apps","attempts","aux_attempts","last_run","external_feed") or re.fullmatch(r"(?:feed|news):[a-f0-9]{24}",k) or re.fullmatch(r"chart:[a-z]{2}|jobs:[A-Za-z0-9_-]{1,75}",k)):raise ValueError("Unknown Scout state key")
+    if k=="cards":
+        if len(d)>1500 or any(not isinstance(x,dict) or not all(y in x for y in ("kind","company","source","observed")) for x in d):raise ValueError("Invalid card list")
+        for x in d:feed.public_url(x["source"])
+    if k.startswith("feed:"):
+        if not isinstance(d.get("rows"),dict) or len(d["rows"])>feed.MAX_ROWS:raise ValueError("Invalid seller snapshot")
+        for key,domain in d["rows"].items():
+            if not re.fullmatch(r"[a-f0-9]{64}",key) or not feed.valid_domain(domain):raise ValueError("Invalid hash or domain")
+
 def restore(c,blob):
     """Only restore into empty local store; no reset/overwrite of prior accounting."""
     if len(blob)>MAX_BACKUP or not blob.startswith(b"SQLite format 3\x00"):raise ValueError("Invalid checkpoint")
@@ -74,10 +89,12 @@ def restore(c,blob):
         try:
             src.execute("PRAGMA trusted_schema=OFF")
             schema=src.execute("SELECT type,name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall()
-            if set(schema)!={('table',t) for t in TABLES}:raise ValueError("Unexpected checkpoint tables or executable schema")
+            expected={('table',t) for t in TABLES}
+            if set(schema) not in (expected, expected-{('table','scout_state')}):raise ValueError("Unexpected checkpoint tables or executable schema")
             if src.execute("PRAGMA quick_check").fetchone()[0]!='ok':raise ValueError("Checkpoint fails integrity check")
             rows={}
             for t,cols in TABLES.items():
+                if ('table',t) not in set(schema):continue  # legacy V2 backup
                 if tuple(x[1] for x in src.execute("PRAGMA table_info("+t+")"))!=cols:raise ValueError("Unexpected schema")
                 rows[t]=src.execute("SELECT "+",".join(cols)+" FROM "+t+" LIMIT 20001").fetchall()
                 if len(rows[t])>20000:raise ValueError("Checkpoint exceeds row cap")
@@ -86,6 +103,9 @@ def restore(c,blob):
                         if not isinstance(row[0],(int,float)) or not 0<row[0]<=time.time()+60:raise ValueError("Invalid budget ledger")
                     else:
                         d=json.loads(row[-1])
+                        if t=='scout_state':
+                            validate_state(row[0],d)
+                            continue
                         if not isinstance(d,dict):raise ValueError("Invalid checkpoint data")
                         if t=='runs' and not all(k in d for k in ('apps','errors','files','boards','at')):raise ValueError("Invalid scan record")
                         if t!='runs' and not re.fullmatch(r'\d{5,12}',row[0]):raise ValueError("Invalid store ID")
@@ -105,69 +125,167 @@ def run_scan(c,country,seeds,limit,hosts,net=None):
         except KeyError:raise ValueError("Invalid scan checkpoint")
     return core.scan(c,country,seeds,int(limit),net=net,approved_hosts=hosts)
 
+def render_daily_feed(st,c,p):
+    st.subheader("Daily opportunity feed")
+    ext=feed.get(c,"external_feed",{})
+    last=ext.get("last_run") or feed.get(c,"last_run",{})
+    st.caption(("Latest check: "+last.get("at","Not run yet"))+". First valid reads establish baselines; new declarations and hiring signals are not automatic POC verification. Streamlit sleeps; daily execution is external or explicit.")
+    all_signals=feed.cards(c)+feed.legacy_cards(c)
+    opportunities=[x for x in all_signals if feed.actionable(x)]
+    archive=[x for x in all_signals if not feed.actionable(x)]
+    opportunities.sort(key=lambda x:x.get("observed",""),reverse=True)
+    if opportunities:
+        for x in opportunities[:30]:
+            st.write("**"+x["kind"]+" · "+(x.get("app") or x["company"])+"**")
+            st.caption(x["observed"]+" | "+x.get("company","")+" | "+x.get("role","")+" | "+x.get("qualification","Needs evidence"))
+            st.write(x.get("reason",""))
+            st.link_button("Public evidence",x["source"])
+            if x.get("seller_source"):st.link_button("Seller declaration",x["seller_source"])
+            if x.get("programmatic_evidence") and x["programmatic_evidence"]!=x["source"]:st.link_button("Advertising evidence",x["programmatic_evidence"])
+            if x.get("bundle"):st.code(x["bundle"],language=None);st.caption("Copy exact ID to the existing Analyze tab for a researched opener.")
+            if x.get("person"):st.write("Dated appointment evidence: "+x["person"])
+        st.download_button("Download actionable signals",core.export(opportunities,False),file_name="gtm-opportunities.csv",key="scout_daily_csv")
+    else:st.info("No new programmatic-ad opportunities verified yet. Generic chart movement, unconfirmed ad inventory, and seller-domain-only declarations do not enter this feed.")
+    with st.expander(f"Unqualified research archive ({len(archive)} signals)"):
+        st.caption("These are source clues only, not ready-to-contact leads. No ad relevance verified.")
+        for x in archive[:30]:
+            st.write(x["kind"]+" · "+(x.get("app") or x["company"]))
+            st.caption(x.get("reason",""));st.link_button("Source clue",x["source"])
+    w=ext.get("watches") or feed.watches(c);states=ext.get("attempts") or feed.get(c,"attempts",{})
+    st.caption(f"{sum(x['approved'] for x in w)} approved / {len(w)} configured seller endpoints · {quota(c)}/60 rolling-day HTTP attempts.")
+    with st.expander("Competitor watchlist and data-source status"):
+        for x in w:
+            detail=states.get(feed.feed_id(x),{})
+            st.write({"competitor":x["label"],"ad system":x["system"] or "Review exact system domain","endpoint":x["url"],"status":detail.get("status","Not checked" if x["approved"] else x.get("status","Pending review")),"observed_count":detail.get("count"),"public_publishers":detail.get("eligible"),"added":detail.get("added"),"removed_twice":detail.get("removed"),"issue":detail.get("error",""),"documentation":x.get("documentation","")})
+        raw=st.text_area("Reviewed watchlist JSON (label, url, system, approved)",json.dumps(w,indent=2),key="scout_daily_watches")
+        grant=st.checkbox("I verified any enabled endpoint's published authorization, exact ad-system domain and permitted public use.",key="scout_daily_watch_review")
+        if st.button("Save reviewed watchlist",disabled=not grant,key="scout_daily_save"):
+            try:
+                with exclusive(p):
+                    with c:feed.save_watches(c,json.loads(raw))
+                st.success("Saved.");st.rerun()
+            except (ValueError,TypeError,KeyError,sqlite3.Error):st.error("Invalid watchlist; no changes saved.")
+        st.caption("Unreviewed, oversized, partial or blocked endpoints never generate additions/removals. Up to 30 watches; all calls share prior 60-request budget, so some may be deferred.")
+    with st.expander("Approved official hiring and newsroom feeds"):
+        jobs=st.text_area("Company-linked Greenhouse boards JSON",json.dumps(feed.get(c,"job_watches",[]),indent=2),key="scout_jobs_cfg",help='Each row: company, company_url (official careers page linking this board), token, approved')
+        news=st.text_area("Official publisher RSS JSON",json.dumps(feed.get(c,"news_watches",[]),indent=2),key="scout_news_cfg",help="Each row: company, url (reviewed official RSS), approved")
+        countries=st.text_input("Apple charts (up to three country codes)",",".join(feed.get(c,"chart_countries",["in"])),key="scout_chart_cfg")
+        r=st.checkbox("Official endpoints and source use reviewed",key="scout_aux_review")
+        if st.button("Save source configuration",disabled=not r,key="scout_aux_save"):
+            try:
+                j,n=json.loads(jobs),json.loads(news)
+                cs=list(dict.fromkeys(x.strip().lower() for x in countries.split(",") if x.strip()))
+                if not isinstance(j,list) or not isinstance(n,list) or len(j)>20 or len(n)>20 or len(cs)>3 or any(not re.fullmatch("[a-z]{2}",x) for x in cs):raise ValueError("Source limit")
+                for x in j:
+                    feed.public_url(x["company_url"])
+                    if not re.fullmatch(r"[A-Za-z0-9_-]{1,75}",x["token"]) or not x["company"]:raise ValueError("Board")
+                for x in n:feed.public_url(x["url"]);assert x["company"]
+                with exclusive(p):
+                    with c:
+                        feed.put(c,"job_watches",j);feed.put(c,"news_watches",n);feed.put(c,"chart_countries",cs)
+                st.success("Saved.");st.rerun()
+            except (ValueError,TypeError,KeyError,sqlite3.Error,AssertionError):st.error("Invalid source configuration.")
+    if st.session_state.get("brief",{}).get("identity"):
+        brief=st.session_state["brief"];identity=brief["identity"]
+        if st.button("Watch last verified Analyze app",key="scout_add_current_app"):
+            try:
+                with exclusive(p):
+                    with c:feed.add_app(c,identity,str(identity.get("store_id") or brief["input"]))
+                st.success("App linked to its exact developer website.")
+            except (ValueError,TypeError,KeyError):st.warning("Requires exact store identity and store-linked developer website.")
+    with st.expander("Import private verified app watchlist"):
+        st.download_button("Watchlist CSV template","app_id,app,publisher,store_url,developer_url,reviewed_date,verified\n",file_name="scout-app-watchlist.csv",key="scout_app_template")
+        uploaded=st.file_uploader("Verified store/developer links CSV",type=["csv"],key="scout_app_watchlist")
+        confirmed=st.checkbox("These are my authorized exact app and developer-site links checked on the store; no employer contact data.",key="scout_app_confirm")
+        if st.button("Import verified app watchlist",disabled=not uploaded or not confirmed,key="scout_app_import"):
+            try:
+                with exclusive(p):count=feed.import_app_watchlist(c,uploaded.getvalue().decode("utf-8-sig"))
+                st.success(f"Imported {count} verified app links.");st.rerun()
+            except (ValueError,TypeError,KeyError,UnicodeError):st.error("Watchlist rejected. Provide the current exact store and developer link.")
+    st.caption(f"{len(feed.apps(c))} exact store-linked apps tracked; seller files alone cannot enumerate their apps.")
+    with st.expander("Import latest private daily opportunity feed"):
+        packet=st.file_uploader("Daily dashboard JSON from the private runner",type=["json"],key="scout_external_feed_file")
+        accept=st.checkbox("This is my trusted private runner export. The runner is the sole network worker; this dashboard is read-only for future scans.",key="scout_external_confirm")
+        if st.button("Import latest opportunity feed",disabled=not packet or not accept,key="scout_external_import"):
+            try:
+                with exclusive(p):feed.import_daily(c,packet.getvalue())
+                st.success("New cards and rolling budget merged. Prior BA records unchanged.");st.rerun()
+            except (ValueError,TypeError,KeyError,sqlite3.Error):st.error("Import rejected; prior state unchanged.")
+    if ext:st.info("External daily runner owns the network ledger. This dashboard does not run parallel scans.")
+    current=st.checkbox("Latest private checkpoint and rolling budget are current; no other worker is running.",key="scout_daily_ledger")
+    if st.button("Check due sources now",disabled=bool(ext) or not current or quota(c)>=58,key="scout_daily_run"):
+        try:
+            with exclusive(p):feed.daily(c,max_checks=8)
+            st.success("Check completed. Deferred/restricted lanes are shown separately.");st.rerun()
+        except (ValueError,OSError,sqlite3.Error):st.warning("Check stopped safely.")
+    if last:
+        with st.expander("Daily run details"):st.write(last.get("result",{}))
+
 def render_gtm_scout(st,path=None):
     st.header("GTM Scout")
-    st.caption("Private publisher opportunity and qualification workflow. iOS chart discovery, approved public seller files, job-board signals and offline BA evidence. No AppGoblin API or people-search calls; no automatic crawling.")
+    st.caption("Daily actionable publisher signals, verified source links and optional qualification. New declarations are not proof of live integrations.")
     try:p=Path(path) if path else init_path()
     except (ValueError,OSError):st.error("Private Scout storage unavailable");return
     with private_db(p) as c:
         r=latest(c);records=core.records(c,r)
-        st.write(f"{len(records)} candidates · {sum(x['gate']=='Qualified' for x in records)} qualified · {quota(c)}/60 rolling 24-hour attempted requests")
-        st.caption("An install/rank or SDK clue never qualifies a publisher. Confirm portfolio DAU or web pageviews, actual ad inventory and eligible GEO. Save the private checkpoint after each change; host storage may disappear on reboot.")
-        with st.expander("Scan public sources",expanded=False):
-            with st.form("gtm_scout_scan"):
-                country=st.text_input("Apple store country (two letters)",r.get("country","in"),max_chars=2,key="gtm_scout_country")
-                limit=st.number_input("Chart candidates (up to 20 including seeds)",min_value=1,max_value=20,value=int(r.get("limit",10)),key="gtm_scout_limit")
-                seeds=st.text_area("Apple numeric IDs, optional :verified Greenhouse board token",r.get("seeds",""),key="gtm_scout_seeds")
-                hosts=st.text_area("Exact reviewed public seller hosts, one per line (optional)",key="gtm_scout_hosts")
-                approved=st.checkbox("I have reviewed the listed sources and authorize this bounded public-source scan; no credentials or restricted data.",key="gtm_scout_approve")
-                ledger=st.checkbox("The latest Scout checkpoint is loaded, or no previous unrecorded scan occurred in the last 24 hours.",key="gtm_scout_ledger")
-                submit=st.form_submit_button("Scan pilot")
-            if submit:
-                if not approved or not ledger:st.warning("Source review and current budget-checkpoint confirmations required.")
-                else:
+        render_daily_feed(st,c,p)
+        with st.expander("Advanced BA qualification and prior pilot",expanded=False):
+            st.write(f"{len(records)} candidates · {sum(x['gate']=='Qualified' for x in records)} qualified · {quota(c)}/60 rolling 24-hour attempted requests")
+            st.caption("An install/rank or SDK clue never qualifies a publisher. Confirm portfolio DAU or web pageviews, actual ad inventory and eligible GEO. Save the private checkpoint after each change; host storage may disappear on reboot.")
+            with st.expander("Scan public sources",expanded=False):
+                with st.form("gtm_scout_scan"):
+                    country=st.text_input("Apple store country (two letters)",r.get("country","in"),max_chars=2,key="gtm_scout_country")
+                    limit=st.number_input("Chart candidates (up to 20 including seeds)",min_value=1,max_value=20,value=int(r.get("limit",10)),key="gtm_scout_limit")
+                    seeds=st.text_area("Apple numeric IDs, optional :verified Greenhouse board token",r.get("seeds",""),key="gtm_scout_seeds")
+                    hosts=st.text_area("Exact reviewed public seller hosts, one per line (optional)",key="gtm_scout_hosts")
+                    approved=st.checkbox("I have reviewed the listed sources and authorize this bounded public-source scan; no credentials or restricted data.",key="gtm_scout_approve")
+                    ledger=st.checkbox("The latest Scout checkpoint is loaded, or no previous unrecorded scan occurred in the last 24 hours.",key="gtm_scout_ledger")
+                    submit=st.form_submit_button("Scan pilot",disabled=bool(feed.get(c,"external_feed",{})))
+                if submit:
+                    if not approved or not ledger:st.warning("Source review and current budget-checkpoint confirmations required.")
+                    else:
+                        try:
+                            with exclusive(p):run_scan(c,country.strip().lower(),seeds,limit,check_hosts(hosts))
+                            st.success("Scan saved.");st.rerun()
+                        except (ValueError,OSError,sqlite3.Error):st.error("Scan unavailable, restricted or daily limit reached. No automatic retry.")
+            if r.get("errors"):
+                with st.expander("Source issues"):
+                    st.write(r["errors"])
+            with st.expander("Import authorized public evidence"):
+                kind=st.selectbox("Import type",["AppGoblin","BA"],key="gtm_scout_kind")
+                st.download_button("Download input template",("store_id,app_name,developer_name,source_url,as_of,release_date,sdks\n" if kind=="AppGoblin" else "id,name,publisher,source,as_of,verified,audience,quality,inventory,geo,person,roleURL,owner,route,contact\n"),file_name="scout-input.csv",key="gtm_scout_template")
+                f=st.file_uploader("Evidence CSV, max 100 records",type=["csv"],key="gtm_scout_import_file")
+                raw=st.text_area("Or paste evidence CSV",key="gtm_scout_import_text")
+                if st.button("Import evidence",key="gtm_scout_import"):
                     try:
-                        with exclusive(p):run_scan(c,country.strip().lower(),seeds,limit,check_hosts(hosts))
-                        st.success("Scan saved.");st.rerun()
-                    except (ValueError,OSError,sqlite3.Error):st.error("Scan unavailable, restricted or daily limit reached. No automatic retry.")
-        if r.get("errors"):
-            with st.expander("Source issues"):
-                st.write(r["errors"])
-        with st.expander("Import authorized public evidence"):
-            kind=st.selectbox("Import type",["AppGoblin","BA"],key="gtm_scout_kind")
-            st.download_button("Download input template",("store_id,app_name,developer_name,source_url,as_of,release_date,sdks\n" if kind=="AppGoblin" else "id,name,publisher,source,as_of,verified,audience,quality,inventory,geo,person,roleURL,owner,route,contact\n"),file_name="scout-input.csv",key="gtm_scout_template")
-            f=st.file_uploader("Evidence CSV, max 100 records",type=["csv"],key="gtm_scout_import_file")
-            raw=st.text_area("Or paste evidence CSV",key="gtm_scout_import_text")
-            if st.button("Import evidence",key="gtm_scout_import"):
-                try:
-                    body=f.getvalue().decode("utf-8-sig") if f else raw
-                    if len(body.encode())>500000:raise ValueError("CSV exceeds size cap")
-                    with exclusive(p):
-                        with c:core.ingest(c,{"kind":kind,"raw":body})
-                    st.success("Evidence saved.");st.rerun()
-                except (ValueError,sqlite3.Error,UnicodeError):st.error("Evidence rejected. Check dated sources, schema, identifiers and verified=YES.")
-        if records:
-            st.dataframe([{k:d.get(k,'') for k in ('id','name','publisher','queue','gate','priority','growth','fit','confidence_of_8','checklist')} for d in records],use_container_width=True)
-            selected=st.selectbox("Select a candidate for evidence and review",[d["id"] for d in records],format_func=lambda i:next(d['name'] for d in records if d['id']==i)+" · "+i,key="gtm_scout_select")
-            d=next(x for x in records if x['id']==selected)
-            st.write(d["checklist"]);st.write("Store:",d.get("store",""))
-            with st.expander("Evidence, jobs, authorization changes"):
-                st.write({k:d.get(k) for k in ("observed","release_source","update_source","launch","update","rank","hiring","events","changes","seller_count")})
-            with st.form("gtm_scout_review_"+selected):
-                v={}
-                for k,options in core.choices.items():
-                    default=d.get(k,options[0]);v[k]=st.selectbox(k.title(),options,index=options.index(default) if default in options else 0,key="gtm_scout_"+selected+"_"+k)
-                for k,label in core.fields.items():
-                    v[k]=st.text_input(label,str(d.get(k,"")),key="gtm_scout_"+selected+"_"+k)
-                saved=st.form_submit_button("Save BA review")
-            if saved:
-                try:
-                    with exclusive(p):
-                        with c:core.review(c,{"id":selected,**v})
-                    st.success("Review saved.");st.rerun()
-                except (ValueError,sqlite3.Error):st.error("Review rejected: checked evidence URL and qualification fields are required.")
-        st.download_button("Download evidence CSV",core.export(records,False),file_name="gtm-scout-evidence.csv",key="gtm_scout_all")
-        st.download_button("Download shortlist CSV",core.export(records,True),file_name="gtm-scout-shortlist.csv",key="gtm_scout_clay")
+                        body=f.getvalue().decode("utf-8-sig") if f else raw
+                        if len(body.encode())>500000:raise ValueError("CSV exceeds size cap")
+                        with exclusive(p):
+                            with c:core.ingest(c,{"kind":kind,"raw":body})
+                        st.success("Evidence saved.");st.rerun()
+                    except (ValueError,sqlite3.Error,UnicodeError):st.error("Evidence rejected. Check dated sources, schema, identifiers and verified=YES.")
+            if records:
+                st.dataframe([{k:d.get(k,'') for k in ('id','name','publisher','queue','gate','priority','growth','fit','confidence_of_8','checklist')} for d in records],use_container_width=True)
+                selected=st.selectbox("Select a candidate for evidence and review",[d["id"] for d in records],format_func=lambda i:next(d['name'] for d in records if d['id']==i)+" · "+i,key="gtm_scout_select")
+                d=next(x for x in records if x['id']==selected)
+                st.write(d["checklist"]);st.write("Store:",d.get("store",""))
+                with st.expander("Evidence, jobs, authorization changes"):
+                    st.write({k:d.get(k) for k in ("observed","release_source","update_source","launch","update","rank","hiring","events","changes","seller_count")})
+                with st.form("gtm_scout_review_"+selected):
+                    v={}
+                    for k,options in core.choices.items():
+                        default=d.get(k,options[0]);v[k]=st.selectbox(k.title(),options,index=options.index(default) if default in options else 0,key="gtm_scout_"+selected+"_"+k)
+                    for k,label in core.fields.items():
+                        v[k]=st.text_input(label,str(d.get(k,"")),key="gtm_scout_"+selected+"_"+k)
+                    saved=st.form_submit_button("Save BA review")
+                if saved:
+                    try:
+                        with exclusive(p):
+                            with c:core.review(c,{"id":selected,**v})
+                        st.success("Review saved.");st.rerun()
+                    except (ValueError,sqlite3.Error):st.error("Review rejected: checked evidence URL and qualification fields are required.")
+            st.download_button("Download evidence CSV",core.export(records,False),file_name="gtm-scout-evidence.csv",key="gtm_scout_all")
+            st.download_button("Download shortlist CSV",core.export(records,True),file_name="gtm-scout-shortlist.csv",key="gtm_scout_clay")
         st.download_button("Download private SQLite checkpoint",backup(c),file_name="gtm-scout-checkpoint.sqlite",key="gtm_scout_backup")
         with st.expander("Restore private checkpoint after host restart"):
             f=st.file_uploader("Latest SQLite backup (no later requests)",type=["sqlite","db"],key="gtm_scout_restore_file")

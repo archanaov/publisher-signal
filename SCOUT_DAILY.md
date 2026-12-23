@@ -1,0 +1,23 @@
+# Scout daily opportunity feed (private)
+
+The default GTM Scout tab is an opportunity feed, not a BA questionnaire. New declarations, recent official Apple release/rank movement, employer-linked hiring and reviewed first-party RSS announcements are separate evidence categories. The prior BA workflow remains under Advanced BA qualification. All 23 competitors are candidate entries, not comprehensive coverage. Four endpoint mappings are backed by first-party documentation. Other namespaces/URLs are secondary or unverified and remain disabled. Enable only after permitted use, exact ad-system domain and URL are reviewed; runtime robots and complete-response validation still apply.
+
+- Sellers.json rows become domain-level research leads, not new app or integration claims. First valid read establishes baseline; two comparable valid absences needed for removal. Confidential, intermediary and BOTH rows never create publisher alerts. Feed truncation, malformed/empty data, changed endpoint, large contraction, DNS/HTTP/robots refusal or size cap preserves previous baseline. No raw seller IDs/names retained; exact pair hashes derived from system domain + seller ID.
+- App authorization evidence requires precise store link, verified developer site and exact pair match in that domain's app-ads file. The domain file can cover multiple apps; live spend, active mediation, onboarding date and current partnership unknown. Android requires verified exact store input (from Analyze or approved watchlist); no universal app enumeration.
+- Apple chart changes not traffic. Fresh exact metadata supports release dates. Current opening is not incumbent; dated official announcement may document named role as of publication, not current employment; no LinkedIn scraping. News and jobs require reviewed sources and official company-to-board linkage.
+- Existing rolling 60 HTTP-attempt ledger (including robots/failures), 4-second per-host pacing, 32MB seller response cap, 300k total /30k eligible records per feed, bounded card and join attempt counts. Huge Google or other feeds may exceed bounds and remain unmonitored. Seller checks reserve last 10 attempts for auxiliary lanes. 23 endpoints could require 46 requests even before joins or news; due jobs may be deferred. Failure or in-flight source not automatically retried for 24 hours.
+- Private SQLite migration preserves original V2 runs, evidence, reviews and budget. Restore legacy checkpoint into empty DB only. Download private backups; Streamlit host storage may disappear.
+- External sole worker, no simultaneous hosted checks. Exact command (dependencies installed):
+
+    python -m gtm_scout_feed --db /path/to/current-private.sqlite --run --current-ledger --checkpoint /path/to/new-checkpoint.sqlite --dashboard-feed /path/to/new-dashboard.json
+
+  Use absolute private paths, unused output names and only one active network runner. Upload the private JSON in authenticated GTM Scout > Import latest private daily opportunity feed. It merges cards and rolling ledger without overwriting prior BA records/config/snapshots, rejects older exports, deduplicates repeats and disables hosted network scans while the external runner owns the ledger. No automatic host sync demonstrated. Streamlit can sleep during independent daily worker run.
+- Scheduler invokes bounded CLI once daily in private durable environment after confirming latest single-owner ledger. No GitHub Actions, background keep-alive, paid provider or credential changes. Never commit private SQLite, JSON, inputs, credentials or test output.
+
+To initialize reviewed private sources from the current personal checkpoint without any network request, run:
+
+    python -m gtm_scout_feed --db /path/to/current-private.sqlite --configure-reviewed --current-ledger --checkpoint /path/to/initial-private.sqlite --dashboard-feed /path/to/initial-dashboard.json
+
+This enables only three exact documented InMobi, PubMatic and Index Exchange source mappings for future runtime preflight, defers Google (size), and does not retrieve data or consume a request. The 20 other candidates are not automatically enabled. No repository state is changed.
+
+Primary dashboard opportunity gate: generic chart/release and unresolved seller domains remain in the unqualified archive. Only verified exact app authorization, chart/release plus recently verified app-level advertising evidence, verified company-linked ad monetization hiring, or recent official commercial-ad news/appointments qualify as primary opportunities. This is an evidence gate, not a category or brand blacklist. App evidence is dated and does not establish live programmatic spend.
