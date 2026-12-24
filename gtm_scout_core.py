@@ -70,6 +70,7 @@ class Net:
             conn=http.client.HTTPSConnection(p.hostname,p.port or 80,timeout=12)
             conn.set_tunnel(h,443)
         try:
+            if getattr(self,"permit_deadline",float("inf"))<=time.monotonic():raise ValueError("Shared request permit expired before dispatch")
             conn.request('GET',path,headers={'User-Agent':'TapMindScout/1.0','Accept-Encoding':'identity'})
             r=conn.getresponse()
             if r.getheader('X-Robots-Tag') and re.search(r'(?i)(?:^|[^a-z])(?:noai|noarchive)(?:$|[^a-z])',r.getheader('X-Robots-Tag')):raise ValueError('X-Robots-Tag restriction')

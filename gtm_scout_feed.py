@@ -523,6 +523,7 @@ def daily(c,clock=None,net=None,max_checks=8):
     hosts|={urlsplit(b["company_url"]).hostname for b in boards if b["approved"]}
     if any(w.get("approved") for w in discovery):hosts.add("play.google.com")
     n=net or core.Net(c,hosts)
+    if isinstance(n,core.Net):n.approved_hosts.update(hosts)
     import scout_discovery
     discovery_results={}
     for w in sorted(discovery,key=lambda w:get(c,"aux_attempts",{}).get("discover:"+hashlib.sha256(w["url"].encode()).hexdigest()[:24],0))[:1]:
@@ -608,6 +609,7 @@ if __name__=="__main__":
     p.add_argument("--dashboard-feed",help="Optional private dashboard JSON export")
     p.add_argument("--current-ledger",action="store_true",help="Confirm this is the sole current checkpoint; no unknown later calls")
     args=p.parse_args()
+    if os.environ.get("SCOUT_SHARED_REQUIRED")=="1":raise SystemExit("Shared authority configured; use python -m scout_shared --run")
     if not args.current_ledger:raise SystemExit("Explicit latest ledger confirmation required")
     path=Path(args.db)
     if Path(args.checkpoint).exists() or (args.dashboard_feed and Path(args.dashboard_feed).exists()):raise SystemExit("Choose new output paths before running")

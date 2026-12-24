@@ -174,7 +174,14 @@ def queue_seller_link(c,raw):
     feed.put(c,"queued_seller_links",pending+[url])
     return "queued"
 
-def render_seller_links(st,c,p):
+@contextlib.contextmanager
+def change(c,p,shared=None):
+    if shared is not None:
+        from scout_shared import edit
+        with edit(shared,c):yield
+    else:
+        with exclusive(p):yield
+def render_seller_links(st,c,p,shared=None):
     with st.expander("Add a sellers.json link",expanded=False):
         st.caption("Paste the public link. I'll review the source before adding it to daily monitoring.")
         with st.form("scout_quick_seller_link",clear_on_submit=True):
@@ -182,7 +189,7 @@ def render_seller_links(st,c,p):
             submitted=st.form_submit_button("Add link")
         if submitted:
             try:
-                with exclusive(p):
+                with change(c,p,shared):
                     with c:result=queue_seller_link(c,url)
                 st.success("Saved for review." if result=="queued" else ("Already waiting for review." if result=="already queued" else "Already on the watchlist."))
             except (ValueError,TypeError,sqlite3.Error):st.error("Please enter the exact public HTTPS sellers.json URL (no access tokens or extra parameters).")
@@ -283,10 +290,26 @@ def request_run(c):
     if not run_pending(c):feed.put(c,"run_request",{"version":1,"requested":time.time()})
     return feed.get(c,"run_request",{})
 
-def render_run(st,c,p,ext):
+def render_run(st,c,p,ext,shared=None):
+    if shared:
+        info=getattr(shared,"last_read",{})
+        status=info.get("status","idle")
+        st.caption(f"Shared Scout: {status.replace('_',' ')} · {info.get('quota',quota(c))}/{core.GLOBAL_CAP} rolling attempts")
+        if info.get("legacy_unknown",0)>=core.HOST_CAP:
+            st.info("Historic requests have unknown per-source counts; a cautious source hold remains until those rolling charges expire.")
+        blocked=status in {"running","editing","disabled"} or info.get("quota",0)>=core.GLOBAL_CAP or info.get("legacy_unknown",0)>=core.HOST_CAP
+        if st.button("Run now",key="scout_run_today",disabled=blocked):
+            from scout_shared import run,SharedUnavailable
+            try:
+                with st.spinner("Checking due sources with the shared Scout worker…"):result=run(shared)
+                st.session_state["scout_shared_result"]=result["status"]
+                st.rerun()
+            except SharedUnavailable:st.warning("Shared Scout is unavailable, already working or at its rolling limit. No duplicate scan started.")
+        if st.session_state.get("scout_shared_result"):st.caption("Last requested run: "+st.session_state["scout_shared_result"])
+        return
     if ext:
         if st.button("Run today",key="scout_run_today"):
-            with exclusive(p):
+            with change(c,p,shared):
                 with c:request_run(c)
             st.rerun()
         request=feed.get(c,"run_request",{})
@@ -295,10 +318,13 @@ def render_run(st,c,p,ext):
             st.download_button("Download private run request",json.dumps(request),file_name="scout-run-request.json",mime="application/json",key="scout_run_request_download")
         elif request:st.caption("A later runner check has been imported. See last checked date; sources may still be deferred.")
     else:
+        if st.session_state.get("_signal_verified"):
+            st.info("Shared Scout is not configured and the private feed is unavailable. Hosted scans are disabled to protect the authoritative ledger.")
+            return
         current=st.checkbox("This is the sole current private Scout ledger; no external worker is running.",key="scout_daily_ledger")
         if st.button("Run today",disabled=not current or quota(c)>=core.GLOBAL_CAP-2,key="scout_run_today"):
             try:
-                with exclusive(p):feed.daily(c,max_checks=8)
+                with change(c,p,shared):feed.daily(c,max_checks=8)
                 st.success("Due-source check completed; deferred sources and errors are listed separately.");st.rerun()
             except (ValueError,OSError,sqlite3.Error):st.warning("Check stopped safely.")
         if quota(c)>=core.GLOBAL_CAP-2:st.caption("Rolling request budget exhausted; wait for due checks.")
@@ -349,11 +375,14 @@ def render_research(st,x,key):
             if url:st.link_button("Read research source",url)
     st.caption("Full result is also available in Analyze on the next rerun. Research uses the existing bounded Signal workflow, not Scout discovery.")
 
-def render_daily_feed(st,c,p,advanced=False):
+def render_daily_feed(st,c,p,advanced=False,shared=None):
     st.subheader("Who should I contact?")
     ext=feed.get(c,"external_feed",{})
     last=ext.get("last_run") or feed.get(c,"last_run",{})
-    render_run(st,c,p,ext)
+    render_run(st,c,p,ext,shared)
+    if not shared and not ext and st.session_state.get("_signal_verified") and not feed.cards(c):
+        st.info("Dashboard connection pending. Your private lead data has not been loaded; this is not a report of zero new leads.")
+        return
     completed=feed.get(c,"completed_leads",{})
     all_signals=list({lead_id(x):x for x in feed.cards(c)+feed.legacy_cards(c)}.values())
     updates=[x for x in all_signals if is_completed(c,x) and lead_id(x) not in completed and feed.actionable(x) and feed.fresh_signal(x)]
@@ -394,7 +423,7 @@ def render_daily_feed(st,c,p,advanced=False):
             key=lead_id(x)
             render_research(st,x,key)
             if st.button("Mark done",key="scout_done_"+key):
-                with exclusive(p):
+                with change(c,p,shared):
                     with c:set_completed(c,x,True)
                 st.rerun()
             st.divider()
@@ -406,7 +435,7 @@ def render_daily_feed(st,c,p,advanced=False):
             st.write(lead_view(x)["title"])
             st.caption("Completed "+item["completed_at"][:10])
             if st.button("Undo",key="scout_undo_"+key):
-                with exclusive(p):
+                with change(c,p,shared):
                     with c:set_completed(c,x,False)
                 st.rerun()
     if updates:
@@ -415,7 +444,7 @@ def render_daily_feed(st,c,p,advanced=False):
                 st.write(lead_view(x)["title"]+" · "+x["kind"])
                 st.link_button("Source update",x["source"])
     if completed:st.caption("Completed status survives daily feed imports and is kept in the private checkpoint. Download it before a hosted reset.")
-    st.download_button("Download private SQLite checkpoint (includes completed leads)",backup(c),file_name="gtm-scout-checkpoint.sqlite",key="scout_quick_backup")
+    if not shared:st.download_button("Download private SQLite checkpoint (includes completed leads)",backup(c),file_name="gtm-scout-checkpoint.sqlite",key="scout_quick_backup")
     if not advanced:return
     with st.expander(f"Unqualified research archive ({len(archive)} signals)"):
         st.caption("These are source clues, stale signals, or openings no longer listed. They are not current outreach priorities.")
@@ -434,7 +463,7 @@ def render_daily_feed(st,c,p,advanced=False):
         grant=st.checkbox("I verified any enabled endpoint's published authorization, exact ad-system domain and permitted public use.",key="scout_daily_watch_review")
         if st.button("Save reviewed watchlist",disabled=not grant,key="scout_daily_save"):
             try:
-                with exclusive(p):
+                with change(c,p,shared):
                     with c:feed.save_watches(c,json.loads(raw))
                 st.success("Saved.");st.rerun()
             except (ValueError,TypeError,KeyError,sqlite3.Error):st.error("Invalid watchlist; no changes saved.")
@@ -448,7 +477,7 @@ def render_daily_feed(st,c,p,advanced=False):
                 urls=list(dict.fromkeys(feed.public_url(u.strip()) for u in raw.splitlines() if u.strip()))
                 excluded=list(dict.fromkeys(publisher_key(n) if not re.fullmatch(r"(?:[0-9]{5,15}|[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)",n) else n for n in (x.strip() for x in suppress.splitlines()) if n))
                 if len(urls)>5 or len(excluded)>5000:raise ValueError("Maximum 5 discovery feeds and 5000 exclusions")
-                with exclusive(p):
+                with change(c,p,shared):
                     with c:feed.put(c,"discovery_watches",[dict(url=u,approved=True) for u in urls]);feed.put(c,"suppressed_publishers",excluded)
                 st.success("Saved privately. External scans require the same configuration in the authoritative runner.");st.rerun()
             except ValueError:st.warning("Invalid reviewed discovery configuration.")
@@ -466,7 +495,7 @@ def render_daily_feed(st,c,p,advanced=False):
                     feed.public_url(x["company_url"])
                     if not re.fullmatch(r"[A-Za-z0-9_-]{1,75}",x["token"]) or not x["company"]:raise ValueError("Board")
                 for x in n:feed.public_url(x["url"]);assert x["company"]
-                with exclusive(p):
+                with change(c,p,shared):
                     with c:
                         feed.put(c,"job_watches",j);feed.put(c,"news_watches",n);feed.put(c,"chart_countries",cs)
                 st.success("Saved.");st.rerun()
@@ -475,7 +504,7 @@ def render_daily_feed(st,c,p,advanced=False):
         brief=st.session_state["brief"];identity=brief["identity"]
         if st.button("Watch last verified Analyze app",key="scout_add_current_app"):
             try:
-                with exclusive(p):
+                with change(c,p,shared):
                     with c:feed.add_app(c,identity,str(identity.get("store_id") or brief["input"]))
                 st.success("App linked to its exact developer website.")
             except (ValueError,TypeError,KeyError):st.warning("Requires exact store identity and store-linked developer website.")
@@ -485,16 +514,20 @@ def render_daily_feed(st,c,p,advanced=False):
         confirmed=st.checkbox("These are my authorized exact app and developer-site links checked on the store; no employer contact data.",key="scout_app_confirm")
         if st.button("Import verified app watchlist",disabled=not uploaded or not confirmed,key="scout_app_import"):
             try:
-                with exclusive(p):count=feed.import_app_watchlist(c,uploaded.getvalue().decode("utf-8-sig"))
+                with change(c,p,shared):count=feed.import_app_watchlist(c,uploaded.getvalue().decode("utf-8-sig"))
                 st.success(f"Imported {count} verified app links.");st.rerun()
             except (ValueError,TypeError,KeyError,UnicodeError):st.error("Watchlist rejected. Provide the current exact store and developer link.")
     st.caption(f"{len(feed.apps(c))} exact store-linked apps tracked; seller files alone cannot enumerate their apps.")
+    if shared:
+        if last:
+            with st.expander("Daily run details"):st.write(last.get("result",{}))
+        return
     with st.expander("Import latest private daily opportunity feed"):
         packet=st.file_uploader("Daily dashboard JSON from the private runner",type=["json"],key="scout_external_feed_file")
         accept=st.checkbox("This is my trusted private runner export. The runner is the sole network worker; this dashboard is read-only for future scans.",key="scout_external_confirm")
         if st.button("Import latest opportunity feed",disabled=not packet or not accept,key="scout_external_import"):
             try:
-                with exclusive(p):feed.import_daily(c,packet.getvalue())
+                with change(c,p,shared):feed.import_daily(c,packet.getvalue())
                 st.success("New cards and rolling budget merged. Prior BA records unchanged.");st.rerun()
             except (ValueError,TypeError,KeyError,sqlite3.Error):st.error("Import rejected; prior state unchanged.")
     if ext:st.info("External daily runner owns the network ledger. This dashboard does not run parallel scans.")
@@ -505,6 +538,19 @@ def render_gtm_scout(st,path=None):
     st.header("GTM Scout")
     st.caption("Find new programmatic ad monetization opportunities. No manual search needed.")
     advanced=st.checkbox("Show advanced settings",value=False,key="scout_show_advanced")
+    from scout_shared import configuration,mirror,SharedUnavailable
+    try:shared=configuration(st)
+    except SharedUnavailable:st.error("Shared Scout configuration incomplete. Scanning disabled.");return
+    if shared:
+        try:
+            shared.last_read=shared.call("scout_read")
+            c=mirror(shared.last_read)
+            try:
+                render_seller_links(st,c,None,shared=shared)
+                render_daily_feed(st,c,None,advanced=advanced,shared=shared)
+            finally:c.close()
+        except (SharedUnavailable,ValueError,KeyError,sqlite3.Error):st.warning("Shared Scout is unavailable or busy. No local fallback.")
+        return
     try:p=Path(path) if path else init_path()
     except (ValueError,OSError):st.error("Private Scout storage unavailable");return
     with private_db(p) as c:
@@ -523,7 +569,7 @@ def render_gtm_scout(st,path=None):
                     hosts=st.text_area("Exact reviewed public seller hosts, one per line (optional)",key="gtm_scout_hosts")
                     approved=st.checkbox("I have reviewed the listed sources and authorize this bounded public-source scan; no credentials or restricted data.",key="gtm_scout_approve")
                     ledger=st.checkbox("The latest Scout checkpoint is loaded, or no previous unrecorded scan occurred in the last 24 hours.",key="gtm_scout_ledger")
-                    submit=st.form_submit_button("Scan pilot",disabled=bool(feed.get(c,"external_feed",{})))
+                    submit=st.form_submit_button("Scan pilot",disabled=bool(feed.get(c,"external_feed",{})) or bool(st.session_state.get("_signal_verified")))
                 if submit:
                     if not approved or not ledger:st.warning("Source review and current budget-checkpoint confirmations required.")
                     else:
