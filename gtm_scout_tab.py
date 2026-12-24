@@ -1,6 +1,8 @@
 """Private, manually triggered GTM Scout tab; never place this before app authentication."""
 import contextlib
 import fcntl
+import hashlib
+from datetime import datetime
 import json
 import os
 import re
@@ -70,7 +72,14 @@ def validate_state(k,d):
     if k in ("watches","cards","job_watches","news_watches","chart_countries","queued_seller_links") or k.startswith("news:"):
         if not isinstance(d,list):raise ValueError("Invalid Scout state")
     elif not isinstance(d,dict):raise ValueError("Invalid Scout state")
-    if not (k in ("watches","cards","job_watches","news_watches","chart_countries","apps","attempts","aux_attempts","last_run","external_feed","queued_seller_links") or re.fullmatch(r"(?:feed|news):[a-f0-9]{24}",k) or re.fullmatch(r"chart:[a-z]{2}|jobs:[A-Za-z0-9_-]{1,75}",k)):raise ValueError("Unknown Scout state key")
+    if not (k in ("watches","cards","job_watches","news_watches","chart_countries","apps","attempts","aux_attempts","last_run","external_feed","queued_seller_links","completed_leads","run_request") or re.fullmatch(r"(?:feed|news):[a-f0-9]{24}",k) or re.fullmatch(r"chart:[a-z]{2}|jobs:[A-Za-z0-9_-]{1,75}",k)):raise ValueError("Unknown Scout state key")
+    if k=="completed_leads":
+        if len(d)>5000:raise ValueError("Completed lead limit")
+        for key,entry in d.items():
+            if not re.fullmatch(r"[a-f0-9]{64}",key) or not isinstance(entry,dict) or lead_id(entry.get("card",{}))!=key:raise ValueError("Invalid completed lead")
+            validate_state("cards",[entry["card"]])
+    if k=="run_request":
+        if set(d)!={"version","requested"} or d["version"]!=1 or type(d["requested"]) not in (float,int) or not 0<d["requested"]<=time.time()+60:raise ValueError("Invalid run request")
     if k=="queued_seller_links":
         if len(d)>30 or len(set(d))!=len(d):raise ValueError("Invalid queued seller links")
         for url in d:validate_seller_link(url)
@@ -222,11 +231,108 @@ def lead_view(x):
     if x.get("scope") and kind!="Official dated monetization appointment":signal+=" "+x["scope"]
     return dict(title=title,contact=contact,signal=signal,pitch=pitch,priority=priority)
 
+def lead_id(x):
+    kind=x.get("kind","")
+    if kind in {"Current relevant opening (first seen)","New relevant opening (first seen)"}:kind="job opening"
+    if kind in {"Verified recent release","Recent verified release"}:kind="recent release"
+    parts=[kind,x.get("source",""),x.get("event",""),x.get("bundle",""),x.get("company","")]
+    return hashlib.sha256(json.dumps(parts,ensure_ascii=True).encode()).hexdigest()
+
+def set_completed(c,x,done):
+    items=feed.get(c,"completed_leads",{})
+    key=lead_id(x)
+    if done:
+        if key not in items and len(items)>=5000:raise ValueError("Completed archive capacity reached. Undo old entries first.")
+        items[key]={"card":x,"completed_at":core.now()}
+    else:items.pop(key,None)
+    feed.put(c,"completed_leads",items)
+
+def run_pending(c):
+    request=feed.get(c,"run_request",{})
+    ext=feed.get(c,"external_feed",{})
+    last=(ext.get("last_run") or {}).get("at","")
+    if not request:return False
+    try:return datetime.fromisoformat(last).timestamp()<int(request["requested"])
+    except (ValueError,TypeError):return True
+
+def request_run(c):
+    if not run_pending(c):feed.put(c,"run_request",{"version":1,"requested":time.time()})
+    return feed.get(c,"run_request",{})
+
+def render_run(st,c,p,ext):
+    if ext:
+        if st.button("Run today",key="scout_run_today"):
+            with exclusive(p):
+                with c:request_run(c)
+            st.rerun()
+        request=feed.get(c,"run_request",{})
+        if run_pending(c):
+            st.info("Run requested. The private daily runner is the only scanner. Download this request and give it to your runner; no scan has been started by Streamlit.")
+            st.download_button("Download private run request",json.dumps(request),file_name="scout-run-request.json",mime="application/json",key="scout_run_request_download")
+        elif request:st.caption("A later runner check has been imported. See last checked date; sources may still be deferred.")
+    else:
+        current=st.checkbox("This is the sole current private Scout ledger; no external worker is running.",key="scout_daily_ledger")
+        if st.button("Run today",disabled=not current or quota(c)>=58,key="scout_run_today"):
+            try:
+                with exclusive(p):feed.daily(c,max_checks=8)
+                st.success("Due-source check completed; deferred sources and errors are listed separately.");st.rerun()
+            except (ValueError,OSError,sqlite3.Error):st.warning("Check stopped safely.")
+        if quota(c)>=58:st.caption("Rolling request budget exhausted; wait for due checks.")
+
+def render_research(st,x,key):
+    if st.button("Research",key="scout_research_"+key):
+        st.session_state["scout_selected_research"]=key
+    if st.session_state.get("scout_selected_research")!=key:return
+    target=st.text_input("App ID or company (verify identity before outreach)",value=x.get("bundle") or x.get("company",""),max_chars=250,key="scout_research_target_"+key)
+    if st.button("Research this lead",key="scout_research_go_"+key):
+        from signal_engine import Desk
+        from brief_cache import key as cache_key,get as cache_get,put as cache_put
+        from evidence_library import Bookmarks
+        try:
+            with st.spinner("Checking public monetization evidence…"):
+                book=Bookmarks(os.environ.get("PUBLISHER_SIGNAL_DB","publisher_signal.sqlite"))
+                cache=st.session_state.setdefault("completed_briefs",{})
+                revision=book.path.stat().st_mtime_ns if book.path.is_file() else 0
+                k=cache_key(target,"Ad monetization",True,True,revision)
+                result=cache_get(cache,k)
+                if result is None:
+                    result=Desk().research(target,recipient_focus="Ad monetization",deep=True,economical=True,reviewed_sources=book.find)
+                    cache_put(cache,k,result)
+                st.session_state["scout_research_result"]=(key,result)
+                st.session_state["brief"]=result
+        except ValueError as e:st.warning(str(e))
+    record=st.session_state.get("scout_research_result")
+    if not record or record[0]!=key:return
+    r=record[1]
+    identity=r.get("identity") or {}
+    if identity:
+        st.write("Resolved: "+identity.get("app","")+" · "+identity.get("publisher",""))
+        if identity.get("source"):st.link_button("Store evidence",identity["source"])
+    else:st.warning("Exact app identity not verified. Enter a store ID to check app-specific inventory and mediation.")
+    for error in r.get("errors",[]):st.warning(error)
+    rec=r.get("recommendation") or {}
+    if identity and r.get("pitch") and (rec.get("selected_usp") or {}).get("key")!="qualify":
+        st.write("**Monetization angle:** "+rec.get("angle",""))
+        st.write(rec.get("why",""))
+        st.text_area("LinkedIn opener (draft only)",rec.get("linkedin_opener") or r["pitch"],key="scout_research_draft_"+key)
+        for i,url in enumerate(rec.get("sources") or ([rec["source"]] if rec.get("source") else [])):
+            st.link_button(f"Opener evidence {i+1}",url)
+    else:st.info("No sufficiently verified app-specific monetization opener. Review the source and confirm the publisher's current ad setup.")
+    with st.expander("Research evidence"):
+        for item in r.get("evidence",[]):
+            st.write(item.get("title") or item.get("kind","Public source"))
+            url=item.get("url") or item.get("source")
+            if url:st.link_button("Read research source",url)
+    st.caption("Full result is also available in Analyze on the next rerun. Research uses the existing bounded Signal workflow, not Scout discovery.")
+
 def render_daily_feed(st,c,p,advanced=False):
     st.subheader("Who should I contact?")
     ext=feed.get(c,"external_feed",{})
     last=ext.get("last_run") or feed.get(c,"last_run",{})
-    all_signals=feed.cards(c)+feed.legacy_cards(c)
+    render_run(st,c,p,ext)
+    completed=feed.get(c,"completed_leads",{})
+    all_signals=list({lead_id(x):x for x in feed.cards(c)+feed.legacy_cards(c)}.values())
+    all_signals=[x for x in all_signals if lead_id(x) not in completed]
     opportunities=[x for x in all_signals if feed.actionable(x) and feed.fresh_signal(x)]
     archive=[x for x in all_signals if not (feed.actionable(x) and feed.fresh_signal(x))]
     opportunities.sort(key=lambda x:(bool(x.get("person")) and x.get("kind")=="Official dated monetization appointment",x.get("observed","")),reverse=True)
@@ -248,9 +354,26 @@ def render_daily_feed(st,c,p,advanced=False):
                     if x.get("seller_source"):st.link_button("Seller declaration",x["seller_source"])
                     if x.get("contact_source"):st.link_button("Role evidence",x["contact_source"])
                     if x.get("programmatic_evidence") and x["programmatic_evidence"]!=x["source"]:st.link_button("Advertising evidence",x["programmatic_evidence"])
+            key=lead_id(x)
+            render_research(st,x,key)
+            if st.button("Mark done",key="scout_done_"+key):
+                with exclusive(p):
+                    with c:set_completed(c,x,True)
+                st.rerun()
             st.divider()
         st.download_button("Download leads",core.export(opportunities,False),file_name="gtm-opportunities.csv",key="scout_daily_csv")
     else:st.info("No verified new ad monetization opportunities yet. Check back after the next daily scan.")
+    with st.expander(f"Completed leads ({len(completed)})"):
+        for key,item in reversed(list(completed.items())):
+            x=item["card"]
+            st.write(lead_view(x)["title"])
+            st.caption("Completed "+item["completed_at"][:10])
+            if st.button("Undo",key="scout_undo_"+key):
+                with exclusive(p):
+                    with c:set_completed(c,x,False)
+                st.rerun()
+    if completed:st.caption("Completed status survives daily feed imports and is kept in the private checkpoint. Download it before a hosted reset.")
+    st.download_button("Download private SQLite checkpoint (includes completed leads)",backup(c),file_name="gtm-scout-checkpoint.sqlite",key="scout_quick_backup")
     if not advanced:return
     with st.expander(f"Unqualified research archive ({len(archive)} signals)"):
         st.caption("These are source clues, stale signals, or openings no longer listed. They are not current outreach priorities.")
@@ -320,12 +443,6 @@ def render_daily_feed(st,c,p,advanced=False):
                 st.success("New cards and rolling budget merged. Prior BA records unchanged.");st.rerun()
             except (ValueError,TypeError,KeyError,sqlite3.Error):st.error("Import rejected; prior state unchanged.")
     if ext:st.info("External daily runner owns the network ledger. This dashboard does not run parallel scans.")
-    current=st.checkbox("Latest private checkpoint and rolling budget are current; no other worker is running.",key="scout_daily_ledger")
-    if st.button("Check due sources now",disabled=bool(ext) or not current or quota(c)>=58,key="scout_daily_run"):
-        try:
-            with exclusive(p):feed.daily(c,max_checks=8)
-            st.success("Check completed. Deferred/restricted lanes are shown separately.");st.rerun()
-        except (ValueError,OSError,sqlite3.Error):st.warning("Check stopped safely.")
     if last:
         with st.expander("Daily run details"):st.write(last.get("result",{}))
 

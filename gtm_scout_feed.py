@@ -591,6 +591,7 @@ if __name__=="__main__":
     import os
     p=argparse.ArgumentParser(description="Private Scout daily runner; no automatic scheduling or external upload.")
     p.add_argument("--db",required=True)
+    p.add_argument("--run-request",help="Private Streamlit run-request JSON, consumed as one due-source check")
     p.add_argument("--run",action="store_true",help="Run one bounded due check")
     p.add_argument("--configure-reviewed",action="store_true",help="Private configuration only: enable three documented sources for runtime robots preflight, defer large Google; no requests")
     p.add_argument("--checkpoint",required=True)
@@ -601,6 +602,13 @@ if __name__=="__main__":
     path=Path(args.db)
     if Path(args.checkpoint).exists() or (args.dashboard_feed and Path(args.dashboard_feed).exists()):raise SystemExit("Choose new output paths before running")
     if not path.is_file() or path.is_symlink():raise SystemExit("Existing private Scout DB required")
+    request=None
+    if args.run_request:
+        request_path=Path(args.run_request)
+        if request_path.stat().st_size>1024:raise SystemExit("Invalid run request size")
+        request=json.loads(request_path.read_bytes())
+        if not isinstance(request,dict) or set(request)!={"version","requested"} or request["version"]!=1 or type(request["requested"]) not in (float,int) or not 0<request["requested"]<=time.time()+60:raise SystemExit("Invalid run request")
+        args.run=True
     if args.configure_reviewed and args.run:raise SystemExit("Configure first without network; run separately after budget permits")
     with exclusive(path),private_db(path) as c:
         if args.configure_reviewed:
@@ -611,6 +619,11 @@ if __name__=="__main__":
                 elif watch["label"]=="Google" and DOCUMENTED["Google"][:2]==(watch["system"],watch["url"]):
                     watch["approved"]=False;watch["status"]="Deferred: large feed outside current verified network bounds"
             with c:save_watches(c,current)
+        # A request never forces an early retry or bypasses the rolling ledger.
+        if request:
+            try:already=datetime.fromisoformat(get(c,"last_run",{}).get("at","")).timestamp()>=int(request["requested"])
+            except (ValueError,TypeError):already=False
+            if already:args.run=False
         result=daily(c,max_checks=30) if args.run else {"status":"configured reviewed sources; export only" if args.configure_reviewed else "export only"}
         # Omit raw evidence and IDs from terminal output.
         print(json.dumps(result))
