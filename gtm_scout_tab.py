@@ -69,10 +69,21 @@ def backup(c):
         return p.read_bytes()
 
 def validate_state(k,d):
-    if k in ("watches","cards","job_watches","news_watches","chart_countries","queued_seller_links") or k.startswith("news:"):
+    if k in ("watches","cards","job_watches","news_watches","chart_countries","queued_seller_links","discovery_watches","suppressed_publishers") or k.startswith(("news:","discover:")):
         if not isinstance(d,list):raise ValueError("Invalid Scout state")
     elif not isinstance(d,dict):raise ValueError("Invalid Scout state")
-    if not (k in ("watches","cards","job_watches","news_watches","chart_countries","apps","attempts","aux_attempts","last_run","external_feed","queued_seller_links","completed_leads","run_request") or re.fullmatch(r"(?:feed|news):[a-f0-9]{24}",k) or re.fullmatch(r"chart:[a-z]{2}|jobs:[A-Za-z0-9_-]{1,75}",k)):raise ValueError("Unknown Scout state key")
+    if not (k in ("watches","cards","job_watches","news_watches","chart_countries","apps","attempts","aux_attempts","last_run","external_feed","queued_seller_links","completed_leads","run_request","network_limits","discovery_watches","suppressed_publishers") or re.fullmatch(r"(?:feed|news|discover):[a-f0-9]{24}",k) or re.fullmatch(r"chart:[a-z]{2}|jobs:[A-Za-z0-9_-]{1,75}",k)):raise ValueError("Unknown Scout state key")
+    if k=="discovery_watches":
+        if len(d)>5:raise ValueError("Discovery source cap")
+        for row in d:
+            if not isinstance(row,dict) or set(row)!={"url","approved"} or type(row["approved"]) is not bool:raise ValueError("Invalid discovery source")
+            feed.public_url(row["url"])
+    if k=="suppressed_publishers":
+        if len(d)>5000 or any(not isinstance(x,str) or len(x)>250 for x in d):raise ValueError("Invalid publisher suppression")
+    if k=="network_limits":
+        if len(d)>core.GLOBAL_CAP:raise ValueError("Source ledger limit")
+        for h,v in d.items():
+            if core.host("https://"+h)!=h or not isinstance(v,dict) or set(v)!={"attempts","until"} or not isinstance(v["attempts"],list) or len(v["attempts"])>core.HOST_CAP or any(type(t) not in (float,int) or not 0<t<=time.time()+60 for t in v["attempts"]) or type(v["until"]) not in (float,int):raise ValueError("Invalid source ledger")
     if k=="completed_leads":
         if len(d)>5000:raise ValueError("Completed lead limit")
         for key,entry in d.items():
@@ -211,6 +222,10 @@ def lead_view(x):
         signal=f"New advertising authorization linked to {x.get('label','a demand partner')}; live demand not confirmed."
         pitch="Explore whether TapMind can add distinct demand to their existing programmatic setup."
         priority="New demand signal"
+    elif kind=="Verified app discovery":
+        signal=x.get("reason","Recent public signal and verified advertising evidence.")
+        pitch="Confirm DAU or estimated MAU, traffic GEOs and current mediation before proposing a relevant TapMind opportunity."
+        priority="Research candidate"
     elif kind=="Observed chart rise":
         signal=x.get("reason","App chart rank increased.")+" Advertising evidence is available."
         pitch="Explore improving revenue per player or user as the app grows, without increasing ad frequency."
@@ -238,6 +253,15 @@ def lead_id(x):
     parts=[kind,x.get("source",""),x.get("event",""),x.get("bundle",""),x.get("company","")]
     return hashlib.sha256(json.dumps(parts,ensure_ascii=True).encode()).hexdigest()
 
+def publisher_key(name):
+    n=re.sub(r"\b(?:inc|llc|ltd|limited|gmbh|corp|corporation|co)\b","",name.lower())
+    return " ".join(re.findall(r"\w+",n))
+def is_completed(c,x):
+    for entry in feed.get(c,"completed_leads",{}).values():
+        card=entry["card"]
+        if (x.get("bundle") and x["bundle"]==card.get("bundle")) or (publisher_key(x.get("company","")) and publisher_key(x.get("company",""))==publisher_key(card.get("company",""))):return True
+    suppressed=feed.get(c,"suppressed_publishers",[])
+    return publisher_key(x.get("company","")) in suppressed or (x.get("bundle") and x["bundle"] in suppressed)
 def set_completed(c,x,done):
     items=feed.get(c,"completed_leads",{})
     key=lead_id(x)
@@ -272,12 +296,12 @@ def render_run(st,c,p,ext):
         elif request:st.caption("A later runner check has been imported. See last checked date; sources may still be deferred.")
     else:
         current=st.checkbox("This is the sole current private Scout ledger; no external worker is running.",key="scout_daily_ledger")
-        if st.button("Run today",disabled=not current or quota(c)>=58,key="scout_run_today"):
+        if st.button("Run today",disabled=not current or quota(c)>=core.GLOBAL_CAP-2,key="scout_run_today"):
             try:
                 with exclusive(p):feed.daily(c,max_checks=8)
                 st.success("Due-source check completed; deferred sources and errors are listed separately.");st.rerun()
             except (ValueError,OSError,sqlite3.Error):st.warning("Check stopped safely.")
-        if quota(c)>=58:st.caption("Rolling request budget exhausted; wait for due checks.")
+        if quota(c)>=core.GLOBAL_CAP-2:st.caption("Rolling request budget exhausted; wait for due checks.")
 
 def render_research(st,x,key):
     if st.button("Research",key="scout_research_"+key):
@@ -332,10 +356,23 @@ def render_daily_feed(st,c,p,advanced=False):
     render_run(st,c,p,ext)
     completed=feed.get(c,"completed_leads",{})
     all_signals=list({lead_id(x):x for x in feed.cards(c)+feed.legacy_cards(c)}.values())
-    all_signals=[x for x in all_signals if lead_id(x) not in completed]
+    updates=[x for x in all_signals if is_completed(c,x) and lead_id(x) not in completed and feed.actionable(x) and feed.fresh_signal(x)]
+    all_signals=[x for x in all_signals if not is_completed(c,x)]
     opportunities=[x for x in all_signals if feed.actionable(x) and feed.fresh_signal(x)]
     archive=[x for x in all_signals if not (feed.actionable(x) and feed.fresh_signal(x))]
     opportunities.sort(key=lambda x:(bool(x.get("person")) and x.get("kind")=="Official dated monetization appointment",x.get("observed","")),reverse=True)
+    unique=[];publishers=set();bundles=set();related=[]
+    for x in opportunities:
+        pub=publisher_key(x["company"]);bundle=x.get("bundle")
+        if pub in publishers or (bundle and bundle in bundles):related.append(x);continue
+        publishers.add(pub)
+        if bundle:bundles.add(bundle)
+        unique.append(x)
+    opportunities=unique
+    if related:
+        with st.expander(f"Related evidence for listed publishers ({len(related)})"):
+            for x in related[:30]:
+                st.write(lead_view(x)["title"]+" · "+x["kind"]);st.link_button("Related source",x["source"])
     if last.get("at"):st.caption("Last checked: "+last["at"][:10])
     st.caption(f"{len(opportunities)} opportunities to review. Check the contact and audience fit before outreach.")
     if opportunities:
@@ -372,6 +409,11 @@ def render_daily_feed(st,c,p,advanced=False):
                 with exclusive(p):
                     with c:set_completed(c,x,False)
                 st.rerun()
+    if updates:
+        with st.expander(f"New evidence for previously contacted publishers ({len(updates)})"):
+            for x in updates[:30]:
+                st.write(lead_view(x)["title"]+" · "+x["kind"])
+                st.link_button("Source update",x["source"])
     if completed:st.caption("Completed status survives daily feed imports and is kept in the private checkpoint. Download it before a hosted reset.")
     st.download_button("Download private SQLite checkpoint (includes completed leads)",backup(c),file_name="gtm-scout-checkpoint.sqlite",key="scout_quick_backup")
     if not advanced:return
@@ -383,7 +425,7 @@ def render_daily_feed(st,c,p,advanced=False):
             if x.get("closed_observed"):st.caption("Absent from two comparable official job-board reads (as of "+x["closed_observed"][:10]+").")
             st.link_button("Source clue",x["source"])
     w=ext.get("watches") or feed.watches(c);states=ext.get("attempts") or feed.get(c,"attempts",{})
-    st.caption(f"{sum(x['approved'] for x in w)} approved / {len(w)} configured seller endpoints · {quota(c)}/60 rolling-day HTTP attempts.")
+    st.caption(f"{sum(x['approved'] for x in w)} approved / {len(w)} configured seller endpoints · {quota(c)}/{core.GLOBAL_CAP} rolling-day HTTP attempts.")
     with st.expander("Competitor watchlist and data-source status"):
         for x in w:
             detail=states.get(feed.feed_id(x),{})
@@ -396,7 +438,20 @@ def render_daily_feed(st,c,p,advanced=False):
                     with c:feed.save_watches(c,json.loads(raw))
                 st.success("Saved.");st.rerun()
             except (ValueError,TypeError,KeyError,sqlite3.Error):st.error("Invalid watchlist; no changes saved.")
-        st.caption("Unreviewed, oversized, partial or blocked endpoints never generate additions/removals. Up to 30 watches; all calls share prior 60-request budget, so some may be deferred.")
+        st.caption("Unreviewed, oversized, partial or blocked endpoints never generate additions/removals. Up to 30 watches; all calls share 300-request global budget, with per-host and per-run limits, so some may be deferred.")
+    with st.expander("App discovery sources and contacted publishers"):
+        raw=st.text_area("Reviewed publisher and industry RSS URLs (one per line)", "\n".join(x["url"] for x in feed.get(c,"discovery_watches",[])),key="scout_discovery_urls")
+        suppress=st.text_area("Already contacted publisher names or exact app IDs (private)", "\n".join(feed.get(c,"suppressed_publishers",[])),key="scout_suppress")
+        approved=st.checkbox("I have reviewed these source URLs and permitted public use",key="scout_discover_confirm")
+        if st.button("Save discovery and exclusions",disabled=not approved,key="scout_discover_save"):
+            try:
+                urls=list(dict.fromkeys(feed.public_url(u.strip()) for u in raw.splitlines() if u.strip()))
+                excluded=list(dict.fromkeys(publisher_key(n) if not re.fullmatch(r"(?:[0-9]{5,15}|[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)",n) else n for n in (x.strip() for x in suppress.splitlines()) if n))
+                if len(urls)>5 or len(excluded)>5000:raise ValueError("Maximum 5 discovery feeds and 5000 exclusions")
+                with exclusive(p):
+                    with c:feed.put(c,"discovery_watches",[dict(url=u,approved=True) for u in urls]);feed.put(c,"suppressed_publishers",excluded)
+                st.success("Saved privately. External scans require the same configuration in the authoritative runner.");st.rerun()
+            except ValueError:st.warning("Invalid reviewed discovery configuration.")
     with st.expander("Approved official hiring and newsroom feeds"):
         jobs=st.text_area("Company-linked Greenhouse boards JSON",json.dumps(feed.get(c,"job_watches",[]),indent=2),key="scout_jobs_cfg",help='Each row: company, company_url (official careers page linking this board), token, approved')
         news=st.text_area("Official publisher RSS JSON",json.dumps(feed.get(c,"news_watches",[]),indent=2),key="scout_news_cfg",help="Each row: company, url (reviewed official RSS), approved")
@@ -458,7 +513,7 @@ def render_gtm_scout(st,path=None):
         render_daily_feed(st,c,p,advanced=advanced)
         if not advanced:return
         with st.expander("Advanced BA qualification and prior pilot",expanded=False):
-            st.write(f"{len(records)} candidates · {sum(x['gate']=='Qualified' for x in records)} qualified · {quota(c)}/60 rolling 24-hour attempted requests")
+            st.write(f"{len(records)} candidates · {sum(x['gate']=='Qualified' for x in records)} qualified · {quota(c)}/{core.GLOBAL_CAP} rolling 24-hour attempted requests")
             st.caption("An install/rank or SDK clue never qualifies a publisher. Confirm portfolio DAU or web pageviews, actual ad inventory and eligible GEO. Save the private checkpoint after each change; host storage may disappear on reboot.")
             with st.expander("Scan public sources",expanded=False):
                 with st.form("gtm_scout_scan"):

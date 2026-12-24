@@ -29,7 +29,7 @@ class Tests(unittest.TestCase):
         self.assertIn(b'Authorization change',html)
         self.assertIn(b'Chart rise',html)
         self.assertIn(b'1 matching jobs',html)
-        post('/review',id='10024',quality='Confirmed',audience='5000',inventory='Yes',geo='Yes',source='https://example.org',status='Accepted')
+        post('/review',id='10024',quality='Confirmed',audience='5001',inventory='Yes',geo='Yes',source='https://example.org',status='Accepted')
         for path in ['/all.csv','/clay.csv']:
             rows=list(csv.DictReader(req.urlopen(base+path).read().decode().splitlines()))
             self.assertEqual(rows[0]['gate'],'Qualified')
@@ -42,7 +42,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(d['prior'],runs[0]['at'])
         with self.assertRaises(req.HTTPError):req.urlopen(base+'/scan',b'x')
     def test_limits(self):
-        c=s.db();c.executemany('insert into budget values(?)',[(s.time.time(),)]*60)
+        c=s.db();c.executemany('insert into budget values(?)',[(s.time.time(),)]*300)
         with self.assertRaises(ValueError):s.scan(c,'in','',1)
     def test_ssrf(self):
         for h in ['127.0.0.1','localhost','[::1]','foo.internal']:
@@ -53,7 +53,7 @@ class Tests(unittest.TestCase):
         self.assertFalse(s.allowed('User-agent: *\nDisallow: /*ads.txt$', '/app-ads.txt'))
         self.assertTrue(s.allowed('User-agent: *\nDisallow: /other','/app-ads.txt'))
     def test_gates(self):
-        for mode,count,q,expect in [('App',5000,'Estimate','Needs evidence'),('App',4999,'Confirmed','Below criteria'),('Website',500000,'Confirmed','Qualified'),('Website',499999,'Confirmed','Below criteria'),('App','','Missing','Needs evidence')]:
+        for mode,count,q,expect in [('App',5000,'Estimate','Needs evidence'),('App',4999,'Confirmed','Needs evidence'),('Website',500000,'Confirmed','Qualified'),('Website',499999,'Confirmed','Below criteria'),('App','','Missing','Needs evidence')]:
             self.assertEqual(s.assess({},dict(files={},boards={},at=s.now()),dict(segment=mode,audience=count,quality=q,inventory='Yes',geo='Yes'))['gate'],expect)
     def test_malformed(self):
         for body in ['','<html>', 'example.org,1,OTHER','x.org,1,DIRECT\nerror']:

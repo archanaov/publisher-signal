@@ -212,7 +212,7 @@ def run_daily(c,net=None,clock=None,max_checks=8):
     due.sort(key=lambda w:state.get(feed_id(w),{}).get("at",0))
     # Shared quota ledger applies to both legacy BA and new daily work.
     for w in due[:max_checks]:
-        if c.execute("select count(*) from budget where t>?",(time.time()-DAY,)).fetchone()[0] >=50:
+        if c.execute("select count(*) from budget where t>?",(time.time()-DAY,)).fetchone()[0] >=core.GLOBAL_CAP-10:
             out["deferred"].append(w["label"]);break
         key=feed_id(w);state[key]={"at":now,"status":"in-flight"};put(c,"attempts",state);c.commit()
         prior=get(c,"feed:"+key,None)
@@ -239,7 +239,7 @@ def run_daily(c,net=None,clock=None,max_checks=8):
             for app_id,a in app_rows.items():
                 matching={k for k,d in changed.items() if d==a["domain"] and join_attempts.get(k+":"+app_id,0)<3}
                 if not matching:continue
-                if c.execute("select count(*) from budget where t>?",(time.time()-DAY,)).fetchone()[0] >=50:break
+                if c.execute("select count(*) from budget where t>?",(time.time()-DAY,)).fetchone()[0] >=core.GLOBAL_CAP-10:break
                 source="https://"+a["domain"]+"/app-ads.txt"
                 for k in matching:join_attempts[k+":"+app_id]=join_attempts.get(k+":"+app_id,0)+1
                 try:
@@ -275,6 +275,8 @@ def actionable(card):
         return bool(card.get("ownership_source") and ROLE_RE.search(card.get("role","")))
     if kind=="Official dated monetization appointment":
         return bool(card.get("person") and card.get("publication_date") and ROLE_RE.search(card.get("role","")))
+    if kind=="Verified app discovery":
+        return bool(card.get("bundle") and card.get("store") and card.get("publication_date") and card.get("programmatic_evidence"))
     if kind=="Recent official commercial news":
         return bool(card.get("publication_date") and card.get("programmatic_evidence"))
     return False
@@ -515,13 +517,21 @@ def daily(c,clock=None,net=None,max_checks=8):
     init(c)
     t=time.time() if clock is None else clock
     approved=[w for w in watches(c) if w["approved"]]
-    boards=get(c,"job_watches",[]);news=get(c,"news_watches",[])
-    hosts={urlsplit(w["url"]).hostname for w in approved+news if w["approved"]}
+    boards=get(c,"job_watches",[]);news=get(c,"news_watches",[]);discovery=get(c,"discovery_watches",[])
+    hosts={urlsplit(w["url"]).hostname for w in approved+news+discovery if w["approved"]}
     hosts|={a["domain"] for a in apps(c).values()}
     hosts|={urlsplit(b["company_url"]).hostname for b in boards if b["approved"]}
+    if any(w.get("approved") for w in discovery):hosts.add("play.google.com")
     n=net or core.Net(c,hosts)
-    out=run_daily(c,n,t,max_checks);out["aux"]={}
-    remaining=lambda:c.execute("select count(*) from budget where t>?",(time.time()-DAY,)).fetchone()[0]<=54
+    import scout_discovery
+    discovery_results={}
+    for w in sorted(discovery,key=lambda w:get(c,"aux_attempts",{}).get("discover:"+hashlib.sha256(w["url"].encode()).hexdigest()[:24],0))[:1]:
+        if c.execute("select count(*) from budget where t>?",(time.time()-DAY,)).fetchone()[0]>core.GLOBAL_CAP-6:break
+        if not w.get("approved"):continue
+        try:discovery_results["app discovery "+w["url"]]=scout_discovery.check(c,n,w,t,__import__(__name__) if __name__!="__main__" else __import__("gtm_scout_feed"),core)
+        except Exception as e:discovery_results["app discovery "+w["url"]]="failed: "+str(e)[:150]
+    out=run_daily(c,n,t,max_checks);out["aux"]=discovery_results
+    remaining=lambda:c.execute("select count(*) from budget where t>?",(time.time()-DAY,)).fetchone()[0]<=core.GLOBAL_CAP-6
     # A 30-feed universe may fill the entire request allowance; rotate due
     # sellers and explicitly report deferred lanes rather than exceed quota.
     for country in get(c,"chart_countries",["in"]):
@@ -571,7 +581,7 @@ def import_daily(c,raw,clock=None):
             if x.get(k):public_url(x[k])
         if x.get("bundle") and not re.fullmatch(r"(?:\d{5,15}|[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)",x["bundle"]):raise ValueError("Invalid exact app identifier")
         if x.get("person") and x["kind"]!="Official dated monetization appointment":raise ValueError("Unexpected named contact")
-    if not isinstance(d["budget"],list) or len(d["budget"])>60 or any(type(x) not in (int,float) or not issued-DAY<x<=issued+60 for x in d["budget"]):raise ValueError("Invalid rolling budget")
+    if not isinstance(d["budget"],list) or len(d["budget"])>core.GLOBAL_CAP or any(type(x) not in (int,float) or not issued-DAY<x<=issued+60 for x in d["budget"]):raise ValueError("Invalid rolling budget")
     # Never decrease local accounting; repeated import is idempotent even if
     # several actual calls share an identical timestamp.
     incoming=Counter(d["budget"]);local=Counter(x[0] for x in c.execute("select t from budget where t>?",(issued-DAY,)))

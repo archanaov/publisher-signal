@@ -7,6 +7,9 @@ from html import escape
 from pathlib import Path
 import urllib.request
 DB=os.getenv('SCOUT_DB','live.sqlite')
+GLOBAL_CAP=300
+RUN_CAP=60
+HOST_CAP=30
 def now():return datetime.now(timezone.utc).isoformat(timespec='seconds')
 def recent(s):
     try:return 0<=(datetime.now(timezone.utc).date()-date.fromisoformat(s[:10])).days<=30
@@ -33,16 +36,27 @@ def allowed(body,path):
 class Net:
     def __init__(self,c,approved_hosts=None):
         self.approved_hosts=set(trusted() if approved_hosts is None else approved_hosts)
-        self.c=c;self.rules={};self.stop=set();self.last={}
+        self.c=c;self.rules={};self.stop=set();self.last={};self.run_count=0
+        c.execute("create table if not exists scout_state(k text primary key,data text)");c.commit()
     def raw(self,h,path,max_bytes=3000000):
         if h in self.stop:raise ValueError('host stopped')
         count,last=self.c.execute('select count(*),max(t) from budget where t>?',(time.time()-86400,)).fetchone()
-        if count>=60:raise ValueError('60 requests / rolling day exhausted')
+        if count>=GLOBAL_CAP:raise ValueError('Scout rolling-day budget exhausted')
+        if self.run_count>=RUN_CAP:raise ValueError('Scout per-run budget exhausted')
         time.sleep(max(0,self.last.get(h,0)+4-time.time()))
         self.c.execute('BEGIN IMMEDIATE')
-        if self.c.execute('select count(*) from budget where t>?',(time.time()-86400,)).fetchone()[0]>=60:
-            self.c.rollback();raise ValueError('60 requests / rolling day exhausted')
-        self.c.execute('insert into budget values(?)',(time.time(),));self.c.commit()
+        t=time.time()
+        if self.c.execute('select count(*) from budget where t>?',(t-86400,)).fetchone()[0]>=GLOBAL_CAP:
+            self.c.rollback();raise ValueError('Scout rolling-day budget exhausted')
+        row=self.c.execute("select data from scout_state where k='network_limits'").fetchone()
+        limits=json.loads(row[0]) if row else {}
+        limits={k:{"attempts":[a for a in v.get("attempts",[]) if a>t-86400],"until":v.get("until",0)} for k,v in limits.items() if v.get("until",0)>t or any(a>t-86400 for a in v.get("attempts",[]))}
+        hstate=limits.setdefault(h,{"attempts":[],"until":0})
+        if hstate["until"]>t or len(hstate["attempts"])>=HOST_CAP:
+            self.c.rollback();raise ValueError('Source cooldown / rolling host budget exhausted')
+        hstate["attempts"].append(t)
+        self.c.execute("insert or replace into scout_state values('network_limits',?)",(json.dumps(limits),))
+        self.c.execute('insert into budget values(?)',(t,));self.c.commit();self.run_count+=1
         self.last[h]=time.time()
         ips=[a[4][0] for a in socket.getaddrinfo(h,443,type=socket.SOCK_STREAM)]
         if not ips or any(not ipaddress.ip_address(i).is_global or ipaddress.ip_address(i).is_multicast for i in ips):raise ValueError('blocked IP')
@@ -60,7 +74,17 @@ class Net:
             r=conn.getresponse()
             if r.getheader('X-Robots-Tag') and re.search(r'(?i)(?:^|[^a-z])(?:noai|noarchive)(?:$|[^a-z])',r.getheader('X-Robots-Tag')):raise ValueError('X-Robots-Tag restriction')
             if r.status==404 and path=='/robots.txt':return ''
-            if r.status!=200:raise ValueError('HTTP '+str(r.status))
+            if r.status!=200:
+                if r.status in (401,403,429,503):
+                    from email.utils import parsedate_to_datetime
+                    retry=r.getheader('Retry-After','')
+                    try:delay=float(retry)
+                    except ValueError:
+                        try:delay=parsedate_to_datetime(retry).timestamp()-time.time()
+                        except (ValueError,TypeError,OverflowError):delay=0
+                    hstate["until"]=time.time()+max(86400,delay)
+                    self.c.execute("insert or replace into scout_state values('network_limits',?)",(json.dumps(limits),));self.c.commit()
+                raise ValueError('HTTP '+str(r.status))
             if path=='/app-ads.txt' and r.headers.get_content_type()!='text/plain':raise ValueError('not text/plain')
             if r.getheader('Content-Range') or r.getheader('Content-Encoding','identity')!='identity':raise ValueError('partial or encoded')
             n=r.length
@@ -109,7 +133,7 @@ def scan(c,country,seeds,limit,net=None,approved_hosts=None):
     if len(custom)>20:raise ValueError('20 seeds maximum')
     approved_hosts=set(trusted() if approved_hosts is None else approved_hosts)
     net=net or Net(c,approved_hosts);old=history(c)
-    if isinstance(net,Net) and c.execute('select count(*) from budget where t>?',(time.time()-86400,)).fetchone()[0]>=60:raise ValueError('Daily limit reached. Try tomorrow.')
+    if isinstance(net,Net) and c.execute('select count(*) from budget where t>?',(time.time()-86400,)).fetchone()[0]>=GLOBAL_CAP:raise ValueError('Daily limit reached. Try tomorrow.')
     r=dict(at=now(),country=country,seeds=seeds,limit=limit,apps={},errors={},files={},boards={})
     apps=r['apps']
     url=r['chart']=f'https://rss.marketingtools.apple.com/api/v2/{country}/apps/top-free/25/apps.json'
@@ -166,18 +190,31 @@ if __name__=='__main__' and 'pilot' in sys.argv:
     print(r['errors'],[(a['name'],a.get('developer')) for a in r['apps'].values()],list(r['files']))
     sys.exit()
 choices=dict(owner=['Unverified','Verified'],contact=['Unverified','Verified'],status=['Pending','Researching','Accepted','Rejected'],segment=['App','Website'],quality=['Missing','Estimate','Confirmed'],inventory=['Unknown','Yes','No'],geo=['Unknown','Yes','No'],tier23=['Unknown','Yes','No'],compatible=['Unknown','Yes','No'])
-fields=dict(audience='Portfolio DAU or web monthly views',mau='MAU with scope & quality',model='Ads / subscriptions / stack & evidence level',source='Evidence URLs & measurement period',person='Verified name · current employer · title',roleURL='Official role evidence URL',route='Public business contact page URL',notes='Review notes / unresolved questions')
+fields=dict(appgoblin_mau='AppGoblin estimated MAU (whole number)',mau_period='AppGoblin estimate date YYYY-MM-DD',mau_source='AppGoblin exact app report URL',audience='Portfolio DAU or web monthly views',mau='MAU with scope & quality',model='Ads / subscriptions / stack & evidence level',source='Evidence URLs & measurement period',person='Verified name · current employer · title',roleURL='Official role evidence URL',route='Public business contact page URL',notes='Review notes / unresolved questions')
+def valid_mau_source(url):
+    try:
+        u=urlsplit(url)
+        return u.scheme=="https" and u.hostname=="appgoblin.info" and re.fullmatch(r"/apps/(?:[0-9]{5,15}|[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)/?",u.path) and not u.query and not u.username and not u.fragment
+    except ValueError:return False
 def assess(a,r,v):
     f=r['files'].get(a.get('ads'),{})
     jobs=ev.postings(a.get('jobs'),r['boards'].get(a.get('jobs'),[]))
     signals=[]
-    size=v.get('quality')=='Confirmed' and bool(v.get('audience'))
-    enough=size and int(v['audience'])>=(500000 if v.get('segment')=='Website' else 5000)
+    # Explicit exported AppGoblin estimates are independent of reported DAU.
+    for e in reversed(a.get("events",[])):
+        if e.get("kind")=="AppGoblin" and e.get("appgoblin_mau") and recent(e.get("as_of","")) and valid_mau_source(e.get("source","")):
+            if not v.get("appgoblin_mau"):v={**v,"appgoblin_mau":e["appgoblin_mau"],"mau_period":e["as_of"],"mau_source":e["source"]}
+            break
+    size=v.get('quality')=='Confirmed'  and bool(v.get('audience'))
+    web=v.get('segment')=='Website'
+    enough=size and (int(v['audience'])>=500000 if web else int(v['audience'])>5000)
+    modeled=bool(not web and re.fullmatch(r"[0-9]{1,14}",str(v.get("appgoblin_mau",""))) and recent(v.get("mau_period","")) and valid_mau_source(v.get("mau_source","")))
+    enough=enough or (modeled and int(v["appgoblin_mau"])>7000)
     checks=[v.get(k,'Unknown') for k in ('inventory','geo','tier23','compatible')]
-    gate='Below criteria' if 'No' in checks[:2] or size and not enough else 'Qualified' if enough and checks[:2]==['Yes','Yes'] else 'Needs evidence'
+    gate='Below criteria' if 'No' in checks[:2] or (size and (web or modeled) and not enough) else 'Qualified' if enough and checks[:2]==['Yes','Yes'] else 'Needs evidence'
     fit=40*bool(enough)+sum(w for w,x in zip([25,20,10,5],checks) if x=='Yes')
     confidence=sum(bool(x) for x in [a.get('artist'),a.get('launch'),f,size,checks[0]!='Unknown',checks[1]!='Unknown',v.get('person') and v.get('roleURL'),v.get('route')])
-    result=dict(gate=gate,fit=fit,confidence_of_8=confidence,signals=' / '.join(signals),momentum=len(signals),seller_count=len(f.get('rows',[])),changes=json.dumps({k:x for k,x in f.items() if k!='rows'}),hiring=json.dumps(jobs,ensure_ascii=False))
+    result=dict(audience_basis=("Verified DAU/website pageviews" if size and (int(v['audience'])>=500000 if web else int(v['audience'])>5000) else "AppGoblin modeled MAU" if modeled and int(v["appgoblin_mau"])>7000 else "Unknown or below size criterion"),gate=gate,fit=fit,confidence_of_8=confidence,signals=' / '.join(signals),momentum=len(signals),seller_count=len(f.get('rows',[])),changes=json.dumps({k:x for k,x in f.items() if k!='rows'}),hiring=json.dumps(jobs,ensure_ascii=False))
     return ev.triage(a,r,v,result,recent)
 def records(c,r):
     vs=dict(c.execute('select * from reviews'))
@@ -208,7 +245,7 @@ def page(c):
 <small>TAPMIND &nbsp; / &nbsp; BA RESEARCH</small><h1>Publisher scout</h1>
 <header><form method=post action=/scan><div class=grid><label>Store country<input name=country maxlength=2 value="{E(r.get('country','in'))}"></label><label>Top free apps · 20 total incl. seeds<input type=number min=1 max=20 name=limit value="{r.get('limit',10)}"></label><label>Watchlist · Apple ID[:Greenhouse board]<textarea name=seeds rows=3>{E(r.get('seeds','1064216828:reddit'+chr(10)+'553834731'+chr(10)+'544007664'))}</textarea></label></div>
 <button onclick="this.textContent='Scanning… allow several minutes'">Scan pilot</button> &nbsp; <a href=/all.csv>Evidence CSV</a> · <a href=/clay.csv>Clay CSV</a> · <a download href=/history.json>Snapshots</a></form>
-<p>{len(rows)} apps · {sum(d['gate']=='Qualified' for d in rows)} qualified · {n} reviewed · {yes} accepted · {len(hist)} scans · {c.execute('select count(*) from budget where t>?',(time.time()-86400,)).fetchone()[0]}/60 attempts charged in 24h</p>
+<p>{len(rows)} apps · {sum(d['gate']=='Qualified' for d in rows)} qualified · {n} reviewed · {yes} accepted · {len(hist)} scans · {c.execute('select count(*) from budget where t>?',(time.time()-86400,)).fetchone()[0]}/{GLOBAL_CAP} attempts charged in 24h</p>
 <small>{E(r.get('at','Ready'))} · {link(r.get('chart'),'Chart')} {E(r.get('updated',''))} · {link(r.get('lookup'),'Lookup')}</small>
 <details><summary>Source issues ({len(r['errors'])}) · unmatched IDs {E(r.get('missing',[]))}</summary>{''.join(E(k)+' — '+E(v)+'<br>' for k,v in r['errors'].items())}</details></header>
 <header><strong>{' &nbsp; · &nbsp; '.join(str(sum(d['queue']==q for d in rows))+' '+q for q in ['Qualified','Research first','Hold','Below criteria','Rejected'])}</strong>
@@ -245,6 +282,9 @@ def review(c,p):
     for k,opts in choices.items():
         v[k]=p.get(k,opts[0])
         if v[k] not in opts:raise ValueError(k)
+    if any(v[k] for k in ("appgoblin_mau","mau_period","mau_source")):
+        if not re.fullmatch(r"[0-9]{1,14}",v["appgoblin_mau"]) or not recent(v["mau_period"]) or not valid_mau_source(v["mau_source"]) or urlsplit(v["mau_source"]).path.strip("/").split("/")[-1]!=i:
+            raise ValueError("Use current AppGoblin estimated MAU and exact app report")
     if any('@' in s for s in v.values()):raise ValueError('No email addresses')
     if v['quality']!='Missing' and not re.fullmatch('[0-9]{1,14}',v['audience']):raise ValueError('Enter whole audience count')
     if v['quality']=='Missing' and v['audience']:raise ValueError('Select estimate or confirmed')

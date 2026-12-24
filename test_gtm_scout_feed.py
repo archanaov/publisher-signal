@@ -90,7 +90,7 @@ class ScoutFeed(unittest.TestCase):
         self.runf(Net({url:doc(BASE+[row("new")])}),1);self.assertEqual(f.cards(self.c),[])
     def test_ledger_blocks_and_daily_bound(self):
         n=Net({A:doc(BASE),B:doc(BASE)})
-        with self.c:self.c.executemany("insert into budget values(?)",[(time.time(),)]*60)
+        with self.c:self.c.executemany("insert into budget values(?)",[(time.time(),)]*300)
         self.runf(n);self.assertEqual(n.calls,[])
     def test_bad_store_or_support(self):
         i={"app":"Demo","publisher":"Example","source":"https://play.google.com/store/apps/details?id=demo.app","website_links":[{"role":"support","url":"https://"+HOST}]}

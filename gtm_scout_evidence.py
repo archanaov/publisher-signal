@@ -54,6 +54,11 @@ def ingest(c, raw, kind, stamp, apply_review):
         if launch and dated(launch)>when:raise ValueError('Release after observation')
         event=dict(kind=kind,name=name,publisher=pub,source=url,as_of=when,launch=launch,
                    context=read('context','sdk','sdks','sdk_names','notes'),imported=stamp)
+        if kind=="AppGoblin" and read("appgoblin_mau","estimated_mau"):
+            mau=read("appgoblin_mau","estimated_mau")
+            u=urlsplit(url)
+            if not re.fullmatch(r"[0-9]{1,14}",mau) or u.hostname!="appgoblin.info" or u.path.rstrip("/")!="/apps/"+i:raise ValueError("Estimated MAU must have exact AppGoblin report and numeric value")
+            event["appgoblin_mau"]=mau
         if '@' in json.dumps(event):raise ValueError('Remove email addresses')
         if kind=='BA' and read('verified')!='YES':raise ValueError('Human verification required for BA records')
         c.execute('insert or replace into evidence values(?,?,?,?,?)',(i,kind,url,when,json.dumps(event)))
@@ -97,7 +102,7 @@ def triage(a,r,v,d,recent):
         signals.append('Adjacent ads hiring')
         priority+=1
     tasks=[]
-    if v.get('quality')!='Confirmed':
+    if v.get('quality')!='Confirmed' and d.get('audience_basis')!='AppGoblin modeled MAU':
         tasks.append('Source monthly pageviews' if v.get('segment')=='Website' else 'Confirm deduplicated portfolio DAU')
     for key,label in [('inventory','Confirm sellable inventory'),('geo','Verify eligible GEO audience'),('tier23','Check Tier 2/3 share'),('compatible','Check waterfall and adapter fit')]:
         if v.get(key,'Unknown')=='Unknown':tasks.append(label)
