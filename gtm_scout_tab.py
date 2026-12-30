@@ -330,11 +330,25 @@ def render_run(st,c,p,ext,shared=None):
         if quota(c)>=core.GLOBAL_CAP-2:st.caption("Rolling request budget exhausted; wait for due checks.")
 
 def render_research(st,x,key):
-    if st.button("Research",key="scout_research_"+key):
+    opened=st.button("Research",key="scout_research_"+key)
+    if opened:
         st.session_state["scout_selected_research"]=key
     if st.session_state.get("scout_selected_research")!=key:return
+    from scout_outreach import audience,draft_plan,recipient_focus
+    from datetime import date
     target=st.text_input("App ID or company (verify identity before outreach)",value=x.get("bundle") or x.get("company",""),max_chars=250,key="scout_research_target_"+key)
-    if st.button("Research this lead",key="scout_research_go_"+key):
+    with st.expander("Optional verified contact and publisher audience"):
+        poc_name=st.text_input("Contact name",key="scout_poc_name_"+key,max_chars=80)
+        poc_title=st.text_input("Contact role",key="scout_poc_title_"+key,max_chars=120)
+        poc_email=st.text_input("Contact email (optional)",key="scout_poc_email_"+key,max_chars=180)
+        poc_verified=st.checkbox("I verified this person's current role and contact details",key="scout_poc_verified_"+key)
+        dau=st.number_input("Exact app's publisher-confirmed DAU (leave at 0 if unknown)",min_value=0,max_value=999999999,value=0,step=1,key="scout_dau_"+key)
+        dau_date=st.date_input("Date of publisher DAU confirmation",value=date.today(),key="scout_dau_date_"+key)
+        dau_confirmed=st.checkbox("I have direct publisher confirmation for this exact app's DAU",key="scout_dau_confirmed_"+key)
+        st.caption("Contact details are optional, stay in this private session, and are not sent to research services. Drafts only.")
+    focus=recipient_focus(poc_title if poc_verified else "")
+    requested=st.button("Research this lead",key="scout_research_go_"+key)
+    if requested or (opened and bool(x.get("bundle")) and target==x.get("bundle")):
         from signal_engine import Desk
         from brief_cache import key as cache_key,get as cache_get,put as cache_put
         from evidence_library import Bookmarks
@@ -343,16 +357,19 @@ def render_research(st,x,key):
                 book=Bookmarks(os.environ.get("PUBLISHER_SIGNAL_DB","publisher_signal.sqlite"))
                 cache=st.session_state.setdefault("completed_briefs",{})
                 revision=book.path.stat().st_mtime_ns if book.path.is_file() else 0
-                k=cache_key(target,"Ad monetization",True,True,revision)
+                k=cache_key(target,focus,True,True,revision)
                 result=cache_get(cache,k)
                 if result is None:
-                    result=Desk().research(target,recipient_focus="Ad monetization",deep=True,economical=True,reviewed_sources=book.find)
+                    result=Desk().research(target,recipient_focus=focus,deep=True,economical=True,reviewed_sources=book.find)
                     cache_put(cache,k,result)
-                st.session_state["scout_research_result"]=(key,result)
+                st.session_state["scout_research_result"]=(key,result,target,focus)
                 st.session_state["brief"]=result
         except ValueError as e:st.warning(str(e))
     record=st.session_state.get("scout_research_result")
     if not record or record[0]!=key:return
+    if len(record)>2 and (record[2]!=target or record[3]!=focus):
+        st.info("Research this lead again to apply the updated target or recipient focus.")
+        return
     r=record[1]
     identity=r.get("identity") or {}
     if identity:
@@ -360,20 +377,42 @@ def render_research(st,x,key):
         if identity.get("source"):st.link_button("Store evidence",identity["source"])
     else:st.warning("Exact app identity not verified. Enter a store ID to check app-specific inventory and mediation.")
     for error in r.get("errors",[]):st.warning(error)
-    rec=r.get("recommendation") or {}
-    if identity and r.get("pitch") and (rec.get("selected_usp") or {}).get("key")!="qualify":
-        st.write("**Monetization angle:** "+rec.get("angle",""))
-        st.write(rec.get("why",""))
-        st.text_area("LinkedIn opener (draft only)",rec.get("linkedin_opener") or r["pitch"],key="scout_research_draft_"+key)
-        for i,url in enumerate(rec.get("sources") or ([rec["source"]] if rec.get("source") else [])):
-            st.link_button(f"Opener evidence {i+1}",url)
-    else:st.info("No sufficiently verified app-specific monetization opener. Review the source and confirm the publisher's current ad setup.")
-    with st.expander("Research evidence"):
+    q=audience(r,x,int(dau),dau_confirmed,dau_date)
+    st.write("**Audience qualification:** "+q["status"])
+    if q["dau"] is not None:st.caption(f"Publisher-confirmed DAU: {q['dau']:,}")
+    if q["mau"] is not None:st.caption(f"Estimated monthly active users: {q['mau']:,.0f} (internal estimate; not DAU)")
+    plan=draft_plan(r,x,q,poc_name,poc_title,poc_email,poc_verified)
+    if plan["angle"] and q["exact"]:
+        st.write("**Best monetization opportunity:** "+plan["angle"])
+        st.caption(plan["evidence_type"])
+        st.write(plan["reason"])
+        if plan["capability"]:st.write("**Why TapMind fits:** "+plan["capability"]+". "+plan["capability_reason"])
+        for i,url in enumerate(plan["sources"]):
+            if url:st.link_button(f"Internal evidence {i+1}",url)
+        if plan["alternatives"]:
+            with st.expander("Other ranked opportunities"):
+                for alt in plan["alternatives"]:
+                    st.write(alt["angle"]+" · "+str(alt["score"]))
+                    st.caption(alt["why"])
+    if plan["draft_ready"]:
+        st.success("Lead qualified; copy-ready drafts for review. Nothing is sent.")
+        if plan["recipient"]:st.caption("Verified recipient supplied by you: "+plan["recipient"])
+        # Draft values can change with optional POC input. Versioned widget
+        # keys prevent an old draft being shown against new research.
+        version=hashlib.sha256((plan["body"]+plan["linkedin"]).encode()).hexdigest()[:14]
+        st.text_input("Email subject",plan["subject"],key="scout_subject_"+key+version)
+        st.text_area("Email draft (review and copy)",plan["body"],height=210,key="scout_email_draft_"+key+version)
+        st.text_area("LinkedIn opener (draft only)",plan["linkedin"],key="scout_research_draft_"+key+version)
+        if plan["linkedin_note"]:st.caption(plan["linkedin_note"])
+    else:
+        st.info("No sufficiently verified app-specific monetization opener ready for outreach. "+plan["draft_reason"])
+    with st.expander("Research evidence and source coverage"):
+        for label,status in (r.get("coverage") or {}).items():st.write(label+": "+str(status))
         for item in r.get("evidence",[]):
             st.write(item.get("title") or item.get("kind","Public source"))
             url=item.get("url") or item.get("source")
             if url:st.link_button("Read research source",url)
-    st.caption("Full result is also available in Analyze on the next rerun. Research uses the existing bounded Signal workflow, not Scout discovery.")
+    st.caption("Full result is also available in Analyze on the next rerun. Research uses the separate bounded Signal workflow (max 10 general-search requests, existing provider free-access gates), not a Scout scan.")
 
 def render_daily_feed(st,c,p,advanced=False,shared=None):
     st.subheader("Who should I contact?")
@@ -403,7 +442,7 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
             for x in related[:30]:
                 st.write(lead_view(x)["title"]+" · "+x["kind"]);st.link_button("Related source",x["source"])
     if last.get("at"):st.caption("Last checked: "+last["at"][:10])
-    st.caption(f"{len(opportunities)} opportunities to review. Check the contact and audience fit before outreach.")
+    st.caption(f"{len(opportunities)} signal candidates to research. Audience qualification is required before outreach.")
     if opportunities:
         for x in opportunities[:30]:
             v=lead_view(x)
@@ -411,7 +450,7 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
             st.caption(v["priority"]+" | Found "+x["observed"][:10])
             st.write("**Why now:** "+v["signal"])
             st.write("**Who to contact:** "+v["contact"])
-            st.write("**What to pitch:** "+v["pitch"])
+            st.write("**Starting hypothesis (research to qualify):** "+v["pitch"])
             st.link_button("See source",x["source"])
             if x.get("bundle"):
                 st.caption("App ID (copy into Analyze): "+x["bundle"])

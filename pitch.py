@@ -40,6 +40,61 @@ def implemented_format_evidence(text):
                 return angle,description
     return None
 
+def documented_paid_inventory(text):
+    """Accept only a completed, locally supported ad-format action.
+    This is a conservative general fallback, after the narrower case rules.
+    Do not infer active placements, outcomes, or mediation from historical copy.
+    """
+    families = (
+        ("rewarded video", r"rewarded (?:video )?ads?|rewarded (?:ad )?(?:placements?|inventory|units?)"),
+        ("interstitial", r"interstitial(?: video)? (?:ads?|placements?|units?|inventory)|interstitials"),
+        ("banner", r"banner (?:ads?|placements?|units?|inventory)|display banners"),
+        ("native", r"native (?:ads?|placements?|units?|inventory)"),
+        ("in-stream video", r"(?:in[- ]stream|pre[- ]roll|mid[- ]roll) (?:video )?(?:ads?|placements?|units?|inventory)"),
+        ("app-open", r"app[- ]open (?:ads?|placements?|units?|inventory)"),
+    )
+    action = r"\b(?:introduced|implemented|integrated|adopted|deployed|launched|ran|used|tested|optimized|optimised|monetized|monetised|served|added|enabled|expanded|increased revenue from|improved yield from)\b"
+    result = r"\b(?:ad revenue|ad yield|eCPMs?|fill rates?|ad monetization|ad monetisation|ARPDAU|ad earnings|ad performance|revenue growth)\b"
+    uncertain = r"\b(?:not|never|could|would|will|should|plans?|planned|planning|consider(?:s|ed|ing)?|propos(?:ed|es)|intends?|potential|example|another app|other apps)\b"
+    sentences = re.split(r"(?<=[.!?])\s+|[\n\r]+", text or "")
+    for n,sentence in enumerate(sentences):
+        if len(sentence) > 600 or re.search(uncertain, sentence, re.I):
+            continue
+        for label,fmt in families:
+            pattern = r"(?:"+action+r"[^.!?;]{0,90}\b(?:"+fmt+r")\b|\b(?:"+fmt+r")\b[^.!?;]{0,65}\b(?:were|was|have been|had been)\s+(?:introduced|implemented|integrated|deployed|launched|tested|optimized|optimised|served|added|enabled)\b)"
+            if not re.search(pattern,sentence,re.I):
+                continue
+            adjacent = " ".join(sentences[max(0,n-1):n+2])
+            if re.search(result,adjacent,re.I):
+                return label
+    return None
+
+
+def product_ad_guard(identity):
+    """Product context from verified store features, never from estimates."""
+    f=identity.get("product_features",{})
+    return next((guard for feature,guard in (
+        ("alarm_utility","without disrupting wake-up tasks"),
+        ("transport_live_status","without delaying live status"),
+        ("call_identity","without interrupting calls"),
+        ("episodic_audio","without interrupting listening"),
+        ("episodic_video","without interrupting episodes"),
+        ("document_editing","without disrupting document editing"),
+        ("driving_missions","outside active driving sessions"),
+        ("vehicle_racing","outside active driving sessions"),
+        ("competitive_matches","without interrupting competitive matches"),
+        ("level_puzzles","without interrupting puzzle solving"),
+        ("daily_games","without interrupting puzzles"),
+        ("live_scores","without slowing live scores"),
+        ("weather_alerts","without obscuring weather alerts"),
+        ("photo_tools","without interrupting photo tasks"),
+        ("health_tracking","without using sensitive health data"),
+        ("membership","while protecting membership value"),
+    ) if f.get(feature)),
+       "while protecting purchase conversion" if identity.get("iap_disclosed") else
+       "without increasing ad frequency")
+
+
 def specific_case_hook(case, app):
     """Derive one historical, placement-specific opportunity from read evidence.
     No source title, search snippet or benchmark identity is enough.
@@ -49,6 +104,24 @@ def specific_case_hook(case, app):
         return None
     t=case.get("_text","")
     if not t:return None
+    # A documented natural break is more meaningful than just a format name.
+    if case.get("exact_app"):
+        for sentence in re.split(r"(?<=[.!?])\s+|[\n\r]+",t):
+            if re.search(r"\b(?:natural (?:pauses?|breaks?)|between (?:levels?|rounds?|sessions?))\b",sentence,re.I) and re.search(r"\brewarded (?:video )?ad",sentence,re.I) and re.search(r"\b(?:filled|implemented|introduced|added|placed|inserted|launched|implemented)\b",sentence,re.I) and not re.search(r"\b(?:could|would|will|plans?|not|never|considered)\b",sentence,re.I):
+                hook=f"I read about {app}'s earlier rewarded ads at natural breaks in gameplay."
+                why="The read exact-app case describes actual implementation at natural gameplay breaks. Current placements and results are not verified."
+                return "Historical rewarded natural-break strategy",why,hook+" Could additional demand improve yield from those opt-in opportunities without adding interruptions, if still active? Open to a quick 15-minute call?",hook
+    if case.get("exact_app"):
+        reward_pattern=r"\b(?:free (?:life|lives)|extra (?:life|lives)|in[- ]game (?:currenc(?:y|ies)|items?|boosters?)|(?:free |extra )?coins|(?:extra |free )?hints?|(?:free |new )?cars?)\b"
+        for match in re.finditer(r"\b(?:implemented|introduced|offered|added|launched|used|tried|rolled out)\b[^.!?]{0,100}\brewarded (?:video )?ads?\b",t,re.I):
+            prior=t[max(0,match.start()-80):match.start()].rsplit(".",1)[-1]
+            if re.search(r"\b(?:plans?|could|would|will|not|never|considered)\b",prior,re.I):continue
+            passage=t[match.start():match.end()+220]
+            reward=re.search(reward_pattern,passage,re.I)
+            if reward and re.search(r"\b(?:in exchange|for watching|reward|offering|choose|choice|opt[- ]in)\b",passage,re.I):
+                value=reward.group().lower()
+                hook=f"I read how {app} earlier offered {value} through rewarded ads."
+                return "Historical reward value exchange","The read exact-app case describes an implemented rewarded-ad value exchange. The current reward, format and conversion are unverified.",hook+" If those rewards still run, could more advertiser demand improve the yield without changing the reward or purchase experience? Open to a quick 15-minute call?",hook
     # A publisher-scoped case may inform a portfolio discussion only when
     # the collector independently established that the source names this
     # publisher/brand and states a completed ad format strategy. Never map it
@@ -182,13 +255,21 @@ def specific_case_hook(case, app):
             elif angle=="Historical bidding and waterfall strategy":
                 hook=f"I saw {subject}'s earlier bidding and waterfall work."
             elif angle=="Historical controlled ad rollout":
-                hook=f"I saw how {subject} earlier tested ads in controlled groups to protect brand trust."
+                explicit_trust=any(re.search(r"brand safety|brand integrity|customer trust|ad quality",b.group(),re.I) for a,b in pairs)
+                hook=f"I saw how {subject} earlier tested ads in controlled groups to protect "+("brand trust." if explicit_trust else "the user experience.")
             elif angle=="Historical banner placement optimization":
                 hook=f"I read how {subject} earlier optimized banner ad placements."
             if angle=="Historical app-open auction strategy" and re.search(r"\bdoubl(?:ed|es|ing)\b.{0,90}app[- ]open (?:ad )?revenue|app[- ]open (?:ad )?revenue.{0,90}\bdoubl(?:ed|es|ing)\b",case.get("title",""),re.I) and re.search(r"\bdoubl(?:ed|es|ing)\b.{0,100}app[- ]open (?:ad )?revenue|app[- ]open (?:ad )?revenue.{0,100}\bdoubl(?:ed|es|ing)\b",t,re.I|re.S):
                 hook=f"I read the earlier AdMob case on how {subject} doubled app-open revenue." if "admob.google.com" in case.get("source","") else f"I read the earlier partner case on how {subject} doubled app-open revenue."
             why=f"A read historical case describes {description}; this does not establish the current stack or placement performance."
             return angle,why,hook+" "+question[:1].upper()+question[1:]+" Open to a quick 15-minute call?",hook
+    if case.get("exact_app"):
+        fmt=documented_paid_inventory(t)
+        if fmt:
+            hook=f"I read the earlier case about {fmt} advertising in {app}."
+            return ("Historical documented "+fmt+" advertising",
+                    f"The read, exact-app case documents a completed {fmt} ad action with nearby monetization context. Live inventory and current results remain unverified.",
+                    hook+" If those placements still run, could additional advertiser competition improve their yield without increasing ad frequency? Open to a quick 15-minute call?",hook)
     return None
 
 def case_hook(case):
@@ -267,6 +348,33 @@ def _option(angle, score, why, opener, source, level="evidence_based", extra=())
     sources = list(dict.fromkeys(u for u in (source,*extra) if u))
     return {"angle":angle,"score":score,"why":why,"opener":opener,"source":source,
             "sources":sources,"level":level}
+
+def assessment(option, identity):
+    """Separate proposed test from observed signal; avoid promises of uplift."""
+    angle=option["angle"].casefold()
+    guard=product_ad_guard(identity)
+    if option.get("level")=="qualification":
+        return "Confirm current ad formats, eligible ad volume and mediation before proposing a test."
+    if "health" in angle or "finance" in angle or "brand" in angle:
+        objective="Compare compliant advertiser eligibility and net revenue per eligible impression."
+    elif "rewarded" in angle or "reward value exchange" in angle:
+        objective="Compare net revenue per rewarded impression, completion rate and reward uptake."
+    elif "waterfall" in angle or "bidding" in angle or "auction" in angle or "mediation" in angle:
+        objective="Compare net revenue per eligible ad request, bid rate, fill and load time alongside current partners."
+    elif "banner" in angle or "native" in angle:
+        objective="Compare net revenue per existing placement, fill and ad load latency."
+    elif "video" in angle or "episod" in angle:
+        objective="Compare eligible video ad yield and completion while holding ad frequency constant."
+    elif "purchase" in angle or "membership" in angle or "iap" in angle:
+        objective="Compare total revenue per active user (ads and purchases), retention and purchase conversion."
+    elif "regional" in angle or "market" in angle:
+        objective="First confirm traffic by country; compare net yield and fill for one eligible market."
+    elif "performance" in angle or "lightweight" in angle or "latency" in angle:
+        objective="Compare net ad revenue and ad load time while checking crash and ANR rates."
+    else:
+        objective="Compare net ad revenue per active user and retention at the current ad frequency."
+    return objective+" Keep the test "+guard+"."
+
 
 def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
     if not identity:
@@ -556,6 +664,9 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
         ("image_makeover","AI image tools: protect creation flow","AI makeover or face-editing tools","eligible existing ads outside image generation","without interrupting creation or using face data for ad targeting"),
         ("timed_cooking_game","Cooking games: protect timed gameplay","cooking and serving gameplay","existing between-level ad opportunities, if present","without interrupting gameplay or paid progression"),
         ("daily_games","Daily puzzles: protect repeat play","daily games or puzzles","eligible existing ads around completed puzzles","without interrupting play"),
+        ("competitive_matches","Competitive games: protect match flow","competitive matches and progression","eligible existing ads between matches, if available","without interrupting live competition"),
+        ("level_puzzles","Level puzzles: protect puzzle flow","level-based puzzles","eligible existing ads after completed levels, if available","without interrupting puzzle solving"),
+        ("vehicle_racing","Vehicle games: protect driving experience","driving or racing gameplay","eligible existing ads outside active driving, if available","without interrupting driving sessions"),
         ("photo_tools","Photo tools: preserve editing and browsing flow","photo or gallery tools","eligible ads outside core editing or recovery actions","without interrupting users' work"),
         ("health_tracking","Health utility: contextual ad yield","health or wellness tracking","eligible contextual ad inventory","without relying on sensitive health data or interrupting logging"),
     )
@@ -741,6 +852,18 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
         if sep and last.endswith("?"):
             winner["opener"]=f"{first}. {focus} {last}"
     winner["alternatives"]=[{"angle":o["angle"],"why":o["why"],"source":o["source"],"score":o["score"]} for o in distinct[1:]]
+    # Explain the decision internally, rather than expose modeled data in outreach.
+    winner["decision"]={
+        "selected_angle":winner["angle"],
+        "evidence_strength":("Read exact-app historical evidence" if winner.get("case_exact_app") else
+            "Read historical evidence; scope to verify" if winner.get("case_hook") else
+            "Qualified hypothesis, not observed problem" if winner.get("level")=="qualification" else
+            "Evidence-informed hypothesis; verify live setup"),
+        "why_this_capability":usp_options[0].get("why") or usp_options[0].get("reason") or usp_options[0].get("name"),
+        "validation":assessment(winner,identity),
+        "runner_up":distinct[1]["angle"] if len(distinct)>1 else None,
+    }
+    winner["why"]+=" Suggested validation: "+winner["decision"]["validation"]
     return winner
 
 
@@ -895,6 +1018,19 @@ def rank_usps(identity, report, option, recipient_focus=None):
     elif angle=="Historical outstream video strategy":
         add("Outstream video and native demand",98,"The earlier case describes video monetization within existing display inventory.",
             "If that inventory is still active, TapMind could add video advertiser demand without increasing ad density.")
+    elif angle=="Historical reward value exchange":
+        add("Rewarded demand while preserving reward value",99,
+            "The historical case describes an actual opt-in reward rather than a hypothesized placement; maintain reward and purchase economics.",
+            "If these opt-in ads still run, TapMind could add relevant brand, agency and programmatic demand without changing the reward or purchase experience.")
+    elif angle=="Historical rewarded natural-break strategy":
+        add("Rewarded demand at natural breaks",99,
+            "The historical case describes actual rewarded ads at natural pauses; preserve that experience rather than increase ad frequency.",
+            "If those opt-in placements are still active, TapMind could add relevant brand, agency and programmatic demand without disrupting gameplay.")
+    elif angle.startswith("Historical documented "):
+        fmt=angle.removeprefix("Historical documented ").removesuffix(" advertising")
+        add(fmt.capitalize()+" demand and yield",98,
+            "The read historical exact-app case documents a completed ad-format action; today's inventory is unconfirmed.",
+            f"If those placements are still active, TapMind could bring relevant brand, agency and programmatic demand to improve their yield {product_ad_guard(identity)}.")
     elif angle=="Historical native placement strategy":
         add("Native placement yield",98,"The case documents native ads and a product or placement objective.",
             "If those native placements are still active, TapMind could bring incremental demand without changing the layout.")
@@ -902,7 +1038,7 @@ def rank_usps(identity, report, option, recipient_focus=None):
         add("Relevant video and brand demand",91,"Content or live sports context makes advertiser and format relevance useful; actual eligible formats must be confirmed.","TapMind could add brand, agency and programmatic demand to eligible existing inventory without increasing ad interruptions.")
     if angle in {"Weather utility: protect time-sensitive information","Connectivity utility: preserve connection flow","Caller ID: preserve call experience","Photo tools: preserve editing and browsing flow","AI image tools: protect creation flow","Alarm utility: protect wake-up experience","Transport utility: protect live status","Document utility: protect editing flow"}:
         add("Lightweight integration and fail-safe",94,"The product performs a time-sensitive or performance-dependent task, so minimizing overhead is relevant.","TapMind's lightweight integration and fail-safe are designed to minimize disruption while adding ad demand.")
-    if angle in {"Cooking games: protect timed gameplay","Daily puzzles: protect repeat play","Driving gameplay: protect driving sessions"}:
+    if angle in {"Cooking games: protect timed gameplay","Daily puzzles: protect repeat play","Driving gameplay: protect driving sessions","Competitive games: protect match flow","Level puzzles: protect puzzle flow","Vehicle games: protect driving experience"}:
         add("Game progression and ad yield",94,"The observed gameplay supports improving eligible inventory around natural breaks, not inserting new interruptions.","TapMind could bring direct and programmatic demand to improve yield without increasing ad frequency.")
     if angle=="Health utility: contextual ad yield":
         add("Contextual advertiser fit",94,"Health information can be sensitive; benefit should not depend on targeting sensitive health data.","TapMind could explore relevant contextual advertiser demand on eligible inventory without using sensitive health data.")
@@ -1022,6 +1158,8 @@ def smart_linkedin(option,app,identity,usp):
                    "Improve auction yield","Acquisition payback","Returning-player payback","Improve acquisition payback without more ads",
                    "Yield on a documented placement"}:
         hook=original.split(". ",1)[0].rstrip(".")+"."
+        if angle=="Improve auction yield":
+            hook+=f" I'd explore more yield from {app}'s eligible ads {product_ad_guard(identity)}."
         if angle=="Publisher earnings context + app ad monetization":
             if f.get("call_identity"):
                 hook+=f" I'd explore extra ad yield for {app} without interrupting caller ID."
@@ -1029,7 +1167,7 @@ def smart_linkedin(option,app,identity,usp):
                 hook+=f" I'd explore free-player ad yield while protecting {app}'s membership value."
             else:
                 hook+=(f" I'd explore free-tier ad yield for {app} while protecting its premium experience." if identity.get("ad_free_premium_source") else f" I'd love to explore ad yield for {app}.")
-    elif angle in {"Audio series: protect listening flow","Short-form drama: protect episode viewing","Weather utility: protect time-sensitive information","Sports updates: protect live-score experience","Connectivity utility: preserve connection flow","Caller ID: preserve call experience","Photo tools: preserve editing and browsing flow","Health utility: contextual ad yield","AI image tools: protect creation flow","Cooking games: protect timed gameplay","Daily puzzles: protect repeat play","Alarm utility: protect wake-up experience","Transport utility: protect live status","Document utility: protect editing flow"}:
+    elif angle in {"Audio series: protect listening flow","Short-form drama: protect episode viewing","Weather utility: protect time-sensitive information","Sports updates: protect live-score experience","Connectivity utility: preserve connection flow","Caller ID: preserve call experience","Photo tools: preserve editing and browsing flow","Health utility: contextual ad yield","AI image tools: protect creation flow","Cooking games: protect timed gameplay","Daily puzzles: protect repeat play","Alarm utility: protect wake-up experience","Transport utility: protect live status","Document utility: protect editing flow","Competitive games: protect match flow","Level puzzles: protect puzzle flow","Vehicle games: protect driving experience"}:
         hook=option["opener"].split(" Open to a quick",1)[0].replace("Could TapMind help improve yield from", "I'd focus on yield from").rstrip("?")+"."
     elif angle=="Lightweight demand with performance protection":
         hook=f"If integration overhead matters for {app}, I'd explore yield without adding unnecessary overhead."

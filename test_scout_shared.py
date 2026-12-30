@@ -85,7 +85,7 @@ class Tests(unittest.TestCase):
             # bookmarks SQLite path is temporary, no private source access.
             import tempfile
             with tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,{"PUBLISHER_SIGNAL_DB":tmp+"/book.sqlite"}):
-                at.run(timeout=60);at.text_input[0].set_value("fixture");at.button[0].click().run(timeout=60)
+                at.run(timeout=60);at.sidebar.text_input[0].set_value("fixture");at.sidebar.button[0].click().run(timeout=60)
                 self.assertFalse(at.exception)
                 self.assertEqual(at.button(key="scout_run_today").label,"Run now")
                 at.button(key="scout_run_today").click().run(timeout=60)
@@ -99,7 +99,7 @@ class Tests(unittest.TestCase):
         token=salt.hex()+":"+pbkdf2_hmac("sha256",b"fixture",salt,600000).hex()
         at=AppTest.from_file("streamlit_app.py");at.secrets["PUBLISHER_SIGNAL_ACCESS"]=token
         with tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,{"PUBLISHER_SIGNAL_DB":tmp+"/book.sqlite","GTM_SCOUT_DB":tmp+"/scout.sqlite"}):
-            at.run(timeout=60);at.text_input[0].set_value("fixture");at.button[0].click().run(timeout=60)
+            at.run(timeout=60);at.sidebar.text_input[0].set_value("fixture");at.sidebar.button[0].click().run(timeout=60)
             self.assertFalse(at.exception)
             self.assertFalse(any(x.label=="Run today" for x in at.button))
             self.assertTrue(any("Hosted scans are disabled" in x.value for x in at.info))

@@ -1,0 +1,82 @@
+"""Small independent scan of explicitly reviewed official partner case hubs.
+Only same-host HTTPS articles, robots and noai/noarchive respected. No
+general search provider retry or rate-limit bypass. No storing article bodies.
+"""
+from urllib.parse import urljoin, urlsplit
+from html.parser import HTMLParser
+from datetime import date
+import re,time
+from urllib.error import URLError
+from public_google import GooglePublic, Page, alias, norm, short_lead_match, verify_case_identity
+
+HUBS=(
+    ("https://www.moloco.com/customers", "/case-studies/", "Moloco"),
+    ("https://verve.com/case-studies/", "/case-studies/", "Verve"),
+    ("https://pubmatic.com/case-studies/", "/case-studies/", "PubMatic"),
+    ("https://appodeal.com/success-stories/", "/success-stories/", "Appodeal"),
+)
+HOSTS={urlsplit(url).hostname for url,_,_ in HUBS}
+
+class HubLinks(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.links=[];self.href=None;self.text=[]
+    def handle_starttag(self,tag,attrs):
+        if tag=="a":
+            self.href=dict(attrs).get("href");self.text=[]
+    def handle_data(self,data):
+        if self.href:self.text.append(data)
+    def handle_endtag(self,tag):
+        if tag=="a" and self.href:
+            self.links.append((self.href," ".join(self.text)))
+            self.href=None;self.text=[]
+
+class PartnerPublic(GooglePublic):
+    hosts=HOSTS
+    timeout=3
+    _network_backoff={}
+    def cases(self,identity):
+        app=alias(identity.get("app","")); pub=alias(identity.get("publisher",""))
+        names=list(dict.fromkeys(n for n in [app,pub," ".join(pub.split()[:2])] if len(n)>=5 or (n==app and len(n)>=3)))
+        if not names:return []
+        found=[];attempts=0;started=time.monotonic()
+        for hub,prefix,partner in HUBS:
+            if self.calls>=8 or attempts>=2 or found or time.monotonic()-started>=12:break
+            host=urlsplit(hub).hostname
+            if not self.fetch and time.monotonic()<self._network_backoff.get(host,0):
+                self.errors.append(f"{partner}: network cooldown active")
+                continue
+            try:
+                raw=self.read(hub,1500000).decode("utf8","replace")
+                policy=Page();policy.feed(raw)
+                if policy.restrictions():continue
+                parser=HubLinks();parser.feed(raw)
+                candidates=[]
+                for href,label in parser.links:
+                    u=urljoin(hub,href); p=urlsplit(u)
+                    if p.scheme!="https" or p.hostname!=urlsplit(hub).hostname or p.username or p.password or p.port not in (None,443) or p.query or p.fragment:continue
+                    if not p.path.startswith(prefix) or p.path.rstrip("/")==prefix.rstrip("/"):continue
+                    if any(short_lead_match(n,p.path.replace("-"," ")+" "+label) for n in names):candidates.append(u)
+                candidates=list(dict.fromkeys(candidates))
+                candidates.sort(key=lambda u:(not short_lead_match(app,urlsplit(u).path.replace("-"," ")),u))
+                for url in candidates[:2-attempts]:
+                    if self.calls>=10:break
+                    attempts+=1
+                    page=Page();page.feed(self.read(url,1500000).decode("utf8","replace"))
+                    if page.restrictions():continue
+                    body=" ".join(page.main);title=" ".join(page.title).strip()
+                    if len(body)<300 or not verify_case_identity(app,pub,names,title,body,identity):continue
+                    if re.search(r"\b"+re.escape(app)+r"\s+(?:2|ii|sequel)\b",norm(title)):continue
+                    if not (re.search(r"\b(?:ad revenue|ad yield|eCPM|ARPDAU|fill rate|ad earnings|ad monetization|ad monetisation)\b",body,re.I)
+                           and re.search(r"\b(?:mediation|bidding|rewarded|interstitials?|native ads?|app.open|ad placements?|waterfall|banners?|MREC)\b",body,re.I)):continue
+                    stamp=page.meta.get("article:published_time","")[:10]
+                    try:stamp=date.fromisoformat(stamp).isoformat() if stamp else ""
+                    except ValueError:stamp=""
+                    found.append({"source":url,"title":title,"scope":identity["app"],"exact_app":True,"date":stamp,
+                        "kind":f"Historical {partner} publisher case","partner_case":True,"monetization":True,
+                        "acquisition":False,"context_only":False,"read_mode":"page text","_text":body[:65000]})
+            except (RuntimeError,ValueError,TypeError,OSError) as err:
+                if not self.fetch and (isinstance(err,(TimeoutError,URLError)) or "timed out" in str(err).lower()):
+                    self._network_backoff[host]=time.monotonic()+900
+                self.errors.append(f"{partner}: {str(err)[:120]}")
+        return found

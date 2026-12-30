@@ -79,11 +79,13 @@ def verify_case_identity(app,pub,names,title,body,identity):
     return explicit_app and ((len(pub)>=7 and key_match(pub,body)) or (pub==app and bool(re.search(r"[0-9]",app) and re.search(r"[a-z]",app))))
 
 class GooglePublic:
+    hosts=HOSTS
+    timeout=12
     def __init__(self,fetch=None):
         self.fetch=fetch;self.calls=0;self.errors=[];self.checked=[];self.feature_parser=None
     def raw(self,url,maxsize):
         p=urlsplit(url)
-        if p.scheme!="https" or p.hostname not in HOSTS or p.username or p.password or p.port not in (None,443):raise ValueError("Outside reviewed public Google scope")
+        if p.scheme!="https" or p.hostname not in self.hosts or p.username or p.password or p.port not in (None,443):raise ValueError("Outside reviewed public Google scope")
         if self.calls>=10:raise RuntimeError("Google public request budget reached")
         if self.fetch:
             self.calls+=1;return self.fetch(url)
@@ -92,7 +94,7 @@ class GooglePublic:
             time.sleep(max(0,1-(time.monotonic()-_LAST.get(p.hostname,0))))
             _LAST[p.hostname]=time.monotonic();self.calls+=1
         try:
-            with build_opener(NoRedirect()).open(Request(url,headers={"User-Agent":UA,"Accept":"text/html,application/xml,text/plain"}),timeout=12) as r:
+            with build_opener(NoRedirect()).open(Request(url,headers={"User-Agent":UA,"Accept":"text/html,application/xml,text/plain"}),timeout=self.timeout) as r:
                 raw=r.read(maxsize+1)
                 if len(raw)>maxsize:raise ValueError("Public response exceeded byte budget")
                 if "noai" in r.headers.get("X-Robots-Tag","").lower() or "noarchive" in r.headers.get("X-Robots-Tag","").lower():
@@ -165,6 +167,13 @@ class GooglePublic:
         # Longer legal developer names can contain a distinctive two-word
         # publisher brand. Use URLs only as leads, and verify main page text.
         names=[app,pub]+([" ".join(pub.split()[:2])] if len(pub.split())>=3 else [])+([pub.split()[0]] if pub and len(pub.split()[0])>=6 else [])
+        # A stable package's developer token can locate older published
+        # case studies after transfers/rebrands. It is only a discovery lead;
+        # the read case still must name this exact app.
+        package_parts=identity.get("store_id","").split(".")
+        package_brand=package_parts[1] if len(package_parts)>=3 and package_parts[0] in {"com","net","org"} else ""
+        if re.fullmatch(r"[A-Za-z]{5,30}",package_brand) and package_brand.lower() not in {"android","mobile","games","google","application","example","studio"}:
+            names.append(package_brand.lower())
         names=list(dict.fromkeys(n for n in names if len(n)>=5 or (n==app and 3<=len(n)<5)))
         found=[];article_attempts=0
         for hub in RESOURCE_HUBS:

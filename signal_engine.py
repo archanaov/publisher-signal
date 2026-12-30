@@ -13,6 +13,7 @@ from source_catalog import catalog_matches
 from business_reports import report_queries, report_row
 from sec_research import SecDesk
 from public_google import GooglePublic
+from public_partner import PartnerPublic
 from publisher_context import ownership_candidate,ownership_lead,news_row,host_matches,PARTNER_HOSTS
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 from ipaddress import ip_address
@@ -439,6 +440,9 @@ def store_signals(text):
         sections=re.split(r"\bWhat[’']?s new\b\s*[:–-]\s*",text,maxsplit=1,flags=re.I)
     notes=re.split(r"\n\s*(?:#{1,6}\s+|App support|Data safety|About the developer|More by|Similar games|Flag as inappropriate)",sections[1],maxsplit=1,flags=re.I)[0][:600] if len(sections)==2 else ""
     features={
+        "competitive_matches":bool(re.search(r"\b(?:tournaments?|matches|multiplayer|fight clubs?|leaderboards?)\b",main,re.I) and re.search(r"\b(?:players?|opponents?|competitions?|races?|fighters?)\b",main,re.I)),
+        "level_puzzles":bool(re.search(r"\b(?:puzzles?|puzzle games?|bubble shooter|match[- ]?3|crosswords?)\b",main,re.I) and re.search(r"\b(?:levels?|solve|solving|complete|completing|hints?)\b",main,re.I)),
+        "vehicle_racing":bool(re.search(r"\b(?:racing|rally|driving|parking)\b",main,re.I) and re.search(r"\b(?:cars?|vehicles?|tracks?|races?)\b",main,re.I)),
         "battle_progression":bool(re.search(r"\b(?:battles|battling|fight(?:s|ing)?|combat|battle against|battle enemies|battle opponents)\b",main,re.I) and re.search(r"\b(?:armor|armour|equipment|potions?|gear|weapon upgrades?)\b",main,re.I)),
         "survival_defence":bool(re.search(r"\b(?:survive|survival|dawn|night)\b",main,re.I) and re.search(r"\b(?:tower.defen[cs]e|defen[cs]e|defend|monster|devil|room|attack)\w*\b",main,re.I)),
         "driving_missions":bool(re.search(r"\b(?:car|truck|bike|vehicle|driving|racing)\b",main,re.I)
@@ -594,8 +598,15 @@ class Desk:
                     out["research_lanes"].append("Official SEC exact-issuer reports")
                     out["evidence"].extend(sec.find(exact["publisher"],exact["app"]))
                     out["sec_calls"]=sec.calls;out["sec_errors"]=sec.errors
-                direct_evidence=out["evidence"][:]
                 initial=ranked_suggest(exact,out["evidence"],out["appgoblin"],recipient_focus)
+                if deep and isinstance(google,GooglePublic) and not (initial and initial.get("score",0)>=94 and initial.get("angle","").startswith("Historical ")):
+                    partner=PartnerPublic()
+                    out["research_lanes"].append("Independent official ad-partner case hubs")
+                    out["evidence"].extend(partner.cases(exact))
+                    out["partner_public_calls"]=partner.calls
+                    out["partner_public_errors"]=partner.errors
+                    initial=ranked_suggest(exact,out["evidence"],out["appgoblin"],recipient_focus)
+                direct_evidence=out["evidence"][:]
                 if initial and initial.get("score",0)>=94 and initial.get("angle","").startswith("Historical ") and initial.get("level")!="qualification" and not exact.get("website_links") and not (reviewed_sources and reviewed_sources(exact["publisher"])):
                     out["efficient_early_exit"]=True
                 if source_only or out.get("efficient_early_exit"):
