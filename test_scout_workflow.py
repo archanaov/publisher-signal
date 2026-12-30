@@ -46,8 +46,8 @@ class WorkflowTests(unittest.TestCase):
             at=AppTest.from_file("streamlit_app.py")
             at.secrets["PUBLISHER_SIGNAL_ACCESS"]=token
             at.run(timeout=30)
-            at.text_input[0].set_value("fixture")
-            at.button[0].click().run(timeout=30)
+            at.sidebar.text_input[0].set_value("fixture")
+            at.sidebar.button[0].click().run(timeout=30)
             self.assertFalse(at.exception)
             k=tab.lead_id(self.x)
             at.button(key="scout_research_"+k).click().run(timeout=30)

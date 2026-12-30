@@ -1,15 +1,24 @@
 import os
+from contextlib import nullcontext
 from urllib.parse import urlsplit
 import streamlit as st
 from signal_engine import Desk
 from pitch import outreach_context_allowed
 from pitch import trend_snapshot
 from brief_cache import key as cache_key, get as cache_get, put as cache_put
-from evidence_library import Bookmarks, KINDS
-from source_catalog import CATALOG, CATEGORIES, catalog_search, catalog_matches
-from domain_library import TARGET, SOURCES, build_directory
-from geo_batch import render_geo_tab
-from gtm_scout_tab import render_gtm_scout
+from source_catalog import catalog_matches
+
+# Only the trusted deployment entry point supplies this server-side flag.
+# It is never read from a URL, form, or client/session state.
+PUBLIC_QA = globals().get("_PUBLIC_QA", False) is True
+if PUBLIC_QA:
+    from qa_budget import PUBLIC_BUDGET
+else:
+    from evidence_library import Bookmarks, KINDS
+    from source_catalog import CATALOG, CATEGORIES, catalog_search
+    from domain_library import TARGET, SOURCES, build_directory
+    from geo_batch import render_geo_tab
+    from gtm_scout_tab import render_gtm_scout
 
 @st.cache_resource(ttl=86400, max_entries=1, show_spinner=False)
 def load_domain_directory():
@@ -18,8 +27,14 @@ def load_domain_directory():
 st.set_page_config(page_title="Publisher Signal",page_icon="📡")
 st.title("Publisher Signal")
 st.caption("Research an app or publisher using public evidence. Drafts only.")
-analysis_tab,library_tab,geo_tab,gtm_tab=st.tabs(["Analyze","Evidence library","Estimated install geography (batch)","GTM Scout"])
-book=Bookmarks(os.environ.get("PUBLISHER_SIGNAL_DB", "publisher_signal.sqlite"))
+if PUBLIC_QA:
+    st.info("Temporary public QA mode: public-source Analyze only. Private bookmarks, GTM Scout, batch geography and the configured AppGoblin key require the private workspace unlock.")
+    st.caption("Public QA research starts are capped across visitors; private analyses are unchanged.")
+    analysis_tab=nullcontext()
+    book=None
+else:
+    analysis_tab,library_tab,geo_tab,gtm_tab=st.tabs(["Analyze","Evidence library","Estimated install geography (batch)","GTM Scout"])
+    book=Bookmarks(os.environ.get("PUBLISHER_SIGNAL_DB", "publisher_signal.sqlite"))
 with analysis_tab:
     with st.form("research"):
         target=st.text_input("Android package ID, numeric iOS App Store ID, store URL, or company name",max_chars=250,help="For an iOS bundle identifier use ios:com.example.app. Numeric IDs or App Store links work directly.")
@@ -37,11 +52,16 @@ with analysis_tab:
         try:
             with st.spinner("Finding and reading matching public articles…"):
                 cache=st.session_state.setdefault("completed_briefs",{})
-                revision=book.path.stat().st_mtime_ns if book.path.is_file() else 0
+                revision=book.path.stat().st_mtime_ns if book is not None and book.path.is_file() else 0
                 k=cache_key(target,focus,deep,economical,revision)
                 cached=None if refresh else cache_get(cache,k)
                 if cached is None:
-                    cached=Desk().research(target,recipient_focus=focus,deep=deep,reviewed_sources=book.find,economical=economical)
+                    if PUBLIC_QA:
+                        # Never call a configured AppGoblin key or private bookmark lookup.
+                        with PUBLIC_BUDGET.research():
+                            cached=Desk().research(target,recipient_focus=focus,deep=deep,reviewed_sources=None,economical=economical,appgoblin_enabled=False)
+                    else:
+                        cached=Desk().research(target,recipient_focus=focus,deep=deep,reviewed_sources=book.find,economical=economical)
                     cache_put(cache,k,cached)
                 st.session_state.brief=cached
                 brief=st.session_state.brief
@@ -200,99 +220,100 @@ with analysis_tab:
                     for category,name,url,scope,tag in cat:
                         st.link_button(name,url)
                         st.caption(scope)
-            saved=book.find(r["identity"]["publisher"])
+            saved=book.find(r["identity"]["publisher"]) if book is not None else []
             if saved:
                 st.subheader("Your reviewed source links")
                 for item in saved:
                     st.link_button(item["title"],item["url"])
                     st.caption(f"{item['kind']} · reviewed {item['reviewed']} · {item['note']}")
-with library_tab:
-    with st.expander("Publisher domain directory"):
-        st.caption("All eligible domains from available public seller feeds. These are declared publisher domains, not verified app owners, active integrations, or evidence for a pitch. No publisher sites are crawled.")
-        if st.button("Load publisher domains"):
-            try:
-                with st.spinner("Reading the official seller feeds. The first load may take a minute…"):
-                    snapshot = load_domain_directory()
-                prior = st.session_state.get("domain_snapshot")
-                if snapshot.total and (not snapshot.failed or not prior or snapshot.total >= prior.total):
-                    st.session_state["domain_snapshot"] = snapshot
-                else:
-                    st.warning("Incomplete refresh. The previous directory was kept if available.")
-            except (OSError, ValueError):
-                st.warning("The directory could not be refreshed. Any previous result was kept.")
-        snapshot = st.session_state.get("domain_snapshot")
-        if snapshot:
-            st.write(f"**{snapshot.total:,} distinct domains** from {len(snapshot.counts)} available feeds")
-            st.caption(f"Snapshot: {snapshot.checked}. Goal: {TARGET:,} distinct domains. No results are hidden behind a fixed cap.")
-            if snapshot.failed:
-                st.warning("Unavailable feeds: " + ", ".join(snapshot.failed))
-            feed = st.selectbox("Filter by declared seller feed", ("All feeds", *SOURCES))
-            term = st.text_input("Search publisher domains", max_chars=100).strip().casefold()
-            source = "" if feed == "All feeds" else feed
-            matches, _ = snapshot.query(term, source, only_count=True)
-            st.caption(f"{matches:,} matches")
-            if matches:
-                pages = (matches + 99) // 100
-                page = st.number_input("Domain page", min_value=1, max_value=pages, step=1, key=f"domain-page:{feed}:{term}")
-                _, rows = snapshot.query(term, source, page=page)
-                st.dataframe([{"Domain": d, "Listed by": refs} for d, refs in rows],
-                             hide_index=True, width="stretch")
-            with st.expander("Sources and coverage"):
-                for name, url in SOURCES.items():
-                    total = snapshot.counts.get(name)
-                    st.link_button(f"{name} · {f'{total:,} domains' if total is not None else 'unavailable'}", url)
-                st.caption("Source counts overlap. Some publishers do not disclose a domain. A Google entry may describe an app or a website.")
-    st.subheader("Reviewed public sources")
-    st.caption("Publisher case studies, app monetization, measurement, funding, technical references and public LinkedIn links. Links only; the app does not scrape LinkedIn or copy articles.")
-    category=st.selectbox("Source topic",("All topics",*CATEGORIES))
-    source_query=st.text_input("Search the source catalog",max_chars=150)
-    visible=catalog_search(source_query,category)
-    st.caption(f"{len(visible)} of {len(CATALOG)} catalog links")
-    for group in CATEGORIES:
-        entries=[row for row in visible if row[0]==group]
-        if entries:
-            with st.expander(f"{group} ({len(entries)})",expanded=category==group):
-                for _,name,url,purpose,tag in entries:
-                    st.link_button(name,url)
-                    st.caption(purpose)
-    st.caption("Analyze still runs live web research outside this catalog. Bookmarks below are your private notes, separate from the catalog.")
-    with st.form("add_bookmark"):
-        st.subheader("Save a reviewed source")
-        title=st.text_input("Article title")
-        url=st.text_input("Direct source URL")
-        publisher=st.text_input("Publisher")
-        kind=st.selectbox("Evidence type",KINDS)
-        tag=st.text_input("App or market tags")
-        date=st.text_input("Publication date (YYYY-MM-DD, optional)")
-        note=st.text_area("Your own note (optional)",max_chars=500)
-        if st.form_submit_button("Save source"):
-            try:
-                book.save(url,title,publisher,kind,tag,date,note)
-                st.success("Source saved.")
-            except ValueError as error:
-                st.error(str(error))
-    term=st.text_input("Find a saved link by publisher, app, or market")
-    for item in book.find(term):
-        st.link_button(item["title"],item["url"])
-        st.caption(f"{item['publisher']} · {item['kind']} · {item['published'] or 'date unknown'} · {item['tag']}")
-        if item["note"]:
-            st.write(item["note"])
+if not PUBLIC_QA:
+    with library_tab:
+        with st.expander("Publisher domain directory"):
+            st.caption("All eligible domains from available public seller feeds. These are declared publisher domains, not verified app owners, active integrations, or evidence for a pitch. No publisher sites are crawled.")
+            if st.button("Load publisher domains"):
+                try:
+                    with st.spinner("Reading the official seller feeds. The first load may take a minute…"):
+                        snapshot = load_domain_directory()
+                    prior = st.session_state.get("domain_snapshot")
+                    if snapshot.total and (not snapshot.failed or not prior or snapshot.total >= prior.total):
+                        st.session_state["domain_snapshot"] = snapshot
+                    else:
+                        st.warning("Incomplete refresh. The previous directory was kept if available.")
+                except (OSError, ValueError):
+                    st.warning("The directory could not be refreshed. Any previous result was kept.")
+            snapshot = st.session_state.get("domain_snapshot")
+            if snapshot:
+                st.write(f"**{snapshot.total:,} distinct domains** from {len(snapshot.counts)} available feeds")
+                st.caption(f"Snapshot: {snapshot.checked}. Goal: {TARGET:,} distinct domains. No results are hidden behind a fixed cap.")
+                if snapshot.failed:
+                    st.warning("Unavailable feeds: " + ", ".join(snapshot.failed))
+                feed = st.selectbox("Filter by declared seller feed", ("All feeds", *SOURCES))
+                term = st.text_input("Search publisher domains", max_chars=100).strip().casefold()
+                source = "" if feed == "All feeds" else feed
+                matches, _ = snapshot.query(term, source, only_count=True)
+                st.caption(f"{matches:,} matches")
+                if matches:
+                    pages = (matches + 99) // 100
+                    page = st.number_input("Domain page", min_value=1, max_value=pages, step=1, key=f"domain-page:{feed}:{term}")
+                    _, rows = snapshot.query(term, source, page=page)
+                    st.dataframe([{"Domain": d, "Listed by": refs} for d, refs in rows],
+                                 hide_index=True, width="stretch")
+                with st.expander("Sources and coverage"):
+                    for name, url in SOURCES.items():
+                        total = snapshot.counts.get(name)
+                        st.link_button(f"{name} · {f'{total:,} domains' if total is not None else 'unavailable'}", url)
+                    st.caption("Source counts overlap. Some publishers do not disclose a domain. A Google entry may describe an app or a website.")
+        st.subheader("Reviewed public sources")
+        st.caption("Publisher case studies, app monetization, measurement, funding, technical references and public LinkedIn links. Links only; the app does not scrape LinkedIn or copy articles.")
+        category=st.selectbox("Source topic",("All topics",*CATEGORIES))
+        source_query=st.text_input("Search the source catalog",max_chars=150)
+        visible=catalog_search(source_query,category)
+        st.caption(f"{len(visible)} of {len(CATALOG)} catalog links")
+        for group in CATEGORIES:
+            entries=[row for row in visible if row[0]==group]
+            if entries:
+                with st.expander(f"{group} ({len(entries)})",expanded=category==group):
+                    for _,name,url,purpose,tag in entries:
+                        st.link_button(name,url)
+                        st.caption(purpose)
+        st.caption("Analyze still runs live web research outside this catalog. Bookmarks below are your private notes, separate from the catalog.")
+        with st.form("add_bookmark"):
+            st.subheader("Save a reviewed source")
+            title=st.text_input("Article title")
+            url=st.text_input("Direct source URL")
+            publisher=st.text_input("Publisher")
+            kind=st.selectbox("Evidence type",KINDS)
+            tag=st.text_input("App or market tags")
+            date=st.text_input("Publication date (YYYY-MM-DD, optional)")
+            note=st.text_area("Your own note (optional)",max_chars=500)
+            if st.form_submit_button("Save source"):
+                try:
+                    book.save(url,title,publisher,kind,tag,date,note)
+                    st.success("Source saved.")
+                except ValueError as error:
+                    st.error(str(error))
+        term=st.text_input("Find a saved link by publisher, app, or market")
+        for item in book.find(term):
+            st.link_button(item["title"],item["url"])
+            st.caption(f"{item['publisher']} · {item['kind']} · {item['published'] or 'date unknown'} · {item['tag']}")
+            if item["note"]:
+                st.write(item["note"])
 
-    with st.expander("Back up or restore your links"):
-        st.caption("On Render Free, saved links can disappear when the service sleeps or restarts. Download a backup after making changes.")
-        st.download_button("Download bookmark backup",book.backup(),file_name="publisher-signal-bookmarks.json",mime="application/json")
-        upload=st.file_uploader("Restore from a backup",type=["json"])
-        if st.button("Restore saved links",disabled=upload is None):
-            try:
-                st.success(f"Restored {book.restore(upload.getvalue())} new links. Existing links were kept.")
-            except ValueError as error:
-                st.error(str(error))
-
-
-
-with geo_tab:
-    render_geo_tab(st)
+        with st.expander("Back up or restore your links"):
+            st.caption("On Render Free, saved links can disappear when the service sleeps or restarts. Download a backup after making changes.")
+            st.download_button("Download bookmark backup",book.backup(),file_name="publisher-signal-bookmarks.json",mime="application/json")
+            upload=st.file_uploader("Restore from a backup",type=["json"])
+            if st.button("Restore saved links",disabled=upload is None):
+                try:
+                    st.success(f"Restored {book.restore(upload.getvalue())} new links. Existing links were kept.")
+                except ValueError as error:
+                    st.error(str(error))
 
 
-with gtm_tab:
-    render_gtm_scout(st)
+
+    with geo_tab:
+        render_geo_tab(st)
+
+
+    with gtm_tab:
+        render_gtm_scout(st)

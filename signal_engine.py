@@ -530,7 +530,7 @@ class Desk:
         self.client_factory=client_factory
         self.sec_factory=sec_factory or (SecDesk if client_factory is Search else None)
         self.google_factory=google_factory or (GooglePublic if client_factory is Search else None)
-    def research(self, value, recipient_focus=None, deep=False, reviewed_sources=None, economical=False, source_only=False):
+    def research(self, value, recipient_focus=None, deep=False, reviewed_sources=None, economical=False, source_only=False, *, appgoblin_enabled=True):
         ident=normalize(value)
         started=time.monotonic()
         out={"input":ident,"identity":None,"evidence":[],"appgoblin":None,"status":"identity_unverified","errors":[],"searches":0,
@@ -577,7 +577,7 @@ class Desk:
                 out["errors"].append("iOS bundle ID could not be resolved to its numeric App Store ID.")
         # Independent provider lane: don't lose app-level evidence when the store/search fails.
         if is_id and not (ios_bundle and not APP_ID.fullmatch(ident)):
-            out["appgoblin"]=signals(ident)
+            out["appgoblin"]=signals(ident) if appgoblin_enabled else {"status":"disabled","source":f"https://appgoblin.info/apps/{ident}","calls":0}
         try:
             # Do the documented independent paths first, rather than waiting
             # until a general web provider has exhausted its quota. No known
