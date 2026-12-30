@@ -292,6 +292,7 @@ def request_run(c):
 
 def render_run(st,c,p,ext,shared=None):
     if shared:
+        from scout_auto import execute,summary as auto_summary
         info=getattr(shared,"last_read",{})
         status=info.get("status","idle")
         st.caption(f"Shared Scout: {status.replace('_',' ')} · {info.get('quota',quota(c))}/{core.GLOBAL_CAP} rolling attempts")
@@ -303,9 +304,24 @@ def render_run(st,c,p,ext,shared=None):
             try:
                 with st.spinner("Checking due sources with the shared Scout worker…"):result=run(shared)
                 st.session_state["scout_shared_result"]=result["status"]
+                if result["status"]=="completed":
+                    try:
+                        with st.spinner("Qualifying the highest-priority unresearched leads and drafting outreach…"):
+                            automatic=execute(c,lambda:change(c,p,shared))
+                        st.session_state["scout_auto_result"]=automatic
+                    except (SharedUnavailable,ValueError,OSError,sqlite3.Error):
+                        st.session_state["scout_auto_result"]={"finished":0,"status":"Automatic research stopped safely; reserved attempts are not retried."}
                 st.rerun()
             except SharedUnavailable:st.warning("Shared Scout is unavailable, already working or at its rolling limit. No duplicate scan started.")
         if st.session_state.get("scout_shared_result"):st.caption("Last requested run: "+st.session_state["scout_shared_result"])
+        try:
+            a=auto_summary(c)
+            st.caption(f"Automatic lead research: {a['attempts']}/{a['limit']} rolling 24-hour starts, including failed attempts. Separate bounded Signal research (up to 10 general-search calls per lead; AppGoblin free quota applies). Drafts only.")
+            if a["blocked"]:st.info("Automatic research is paused after a provider limit or failure.")
+        except ValueError:
+            st.warning("Automatic research ledger needs review; no automatic research.")
+        ar=st.session_state.get("scout_auto_result")
+        if ar:st.caption(f"Automatic shortlist: {ar['finished']} checked · {ar['status']}")
         return
     if ext:
         if st.button("Run today",key="scout_run_today"):
@@ -428,7 +444,15 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
     all_signals=[x for x in all_signals if not is_completed(c,x)]
     opportunities=[x for x in all_signals if feed.actionable(x) and feed.fresh_signal(x)]
     archive=[x for x in all_signals if not (feed.actionable(x) and feed.fresh_signal(x))]
-    opportunities.sort(key=lambda x:(bool(x.get("person")) and x.get("kind")=="Official dated monetization appointment",x.get("observed","")),reverse=True)
+    from scout_auto import summary as auto_summary,matching as auto_matching,candidate_sort,candidate_bundle
+    try:auto_records=auto_summary(c)["records"]
+    except ValueError:auto_records={}
+    def rank(x):
+        prepared=auto_matching(auto_records,x,publisher_key)
+        return ((prepared or {}).get("status")=="ready",
+                bool(x.get("person")) and x.get("kind")=="Official dated monetization appointment",
+                candidate_sort(x))
+    opportunities.sort(key=rank,reverse=True)
     unique=[];publishers=set();bundles=set();related=[]
     for x in opportunities:
         pub=publisher_key(x["company"]);bundle=x.get("bundle")
@@ -442,7 +466,9 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
             for x in related[:30]:
                 st.write(lead_view(x)["title"]+" · "+x["kind"]);st.link_button("Related source",x["source"])
     if last.get("at"):st.caption("Last checked: "+last["at"][:10])
-    st.caption(f"{len(opportunities)} signal candidates to research. Audience qualification is required before outreach.")
+    st.caption("Discovery checks reviewed public sources and tracked apps. A seller or hiring signal is not proof of live mediation, audience size, or available contact.")
+    ready_count=sum((auto_matching(auto_records,x,publisher_key) or {}).get("status")=="ready" for x in opportunities)
+    st.caption(f"{ready_count} qualified, draft-ready · {len(opportunities)-ready_count} candidates to qualify. Audience qualification is required before outreach.")
     if opportunities:
         for x in opportunities[:30]:
             v=lead_view(x)
@@ -450,7 +476,29 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
             st.caption(v["priority"]+" | Found "+x["observed"][:10])
             st.write("**Why now:** "+v["signal"])
             st.write("**Who to contact:** "+v["contact"])
-            st.write("**Starting hypothesis (research to qualify):** "+v["pitch"])
+            prepared=auto_matching(auto_records,x,publisher_key)
+            if prepared:
+                st.write("**Qualification:** "+prepared.get("qualification","Research attempt recorded; result not available."))
+                if prepared.get("app"):st.caption("App checked: "+prepared["app"])
+                if prepared.get("mau") is not None:st.caption(f"Estimated MAU: {prepared['mau']:,.0f} (internal model; not DAU)")
+                if prepared.get("angle"):
+                    st.write("**Best opportunity:** "+prepared["angle"])
+                    st.caption(prepared.get("evidence_type",""))
+                    st.write(prepared.get("why",""))
+                    if prepared.get("capability"):st.write("**How TapMind could help:** "+prepared["capability"])
+                if prepared["status"]=="ready":
+                    with st.expander("Email and LinkedIn drafts — copy and review",expanded=True):
+                        st.text_input("Email subject",prepared["subject"],key="scout_auto_subject_"+lead_id(x))
+                        st.text_area("Email draft",prepared["body"],height=200,key="scout_auto_email_"+lead_id(x))
+                        st.text_area("LinkedIn draft",prepared["linkedin"],key="scout_auto_li_"+lead_id(x))
+                        if prepared.get("linkedin_note"):st.caption(prepared["linkedin_note"])
+                else:st.info(prepared.get("draft_reason","Research pending; no automatic retry."))
+                if prepared.get("sources"):
+                    with st.expander("Research source provenance"):
+                        for j,url in enumerate(prepared["sources"]):st.link_button(f"Internal source {j+1}",url)
+            else:
+                st.write("**Starting hypothesis (research to qualify):** "+v["pitch"])
+                if not candidate_bundle(c,x,publisher_key):st.caption("Qualification question: which exact app's ad inventory and audience should we review?")
             st.link_button("See source",x["source"])
             if x.get("bundle"):
                 st.caption("App ID (copy into Analyze): "+x["bundle"])

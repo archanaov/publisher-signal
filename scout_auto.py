@@ -1,0 +1,201 @@
+"""Bounded private automatic shortlist pilot for an explicit Scout run.
+
+Only reserves after an operator-triggered successful discovery run. The
+shared auxiliary-attempt checkpoint already accepts a JSON object; one
+versioned nested key provides a durable attempt/dedup ledger without schema
+changes. No POC input, raw provider result, credential or external email is stored.
+"""
+import os,re,time
+from datetime import datetime,timezone
+from urllib.parse import urlsplit,urlunsplit,parse_qs,urlencode
+
+import gtm_scout_feed as feed
+from scout_outreach import audience,draft_plan,plain
+STATE="outreach_v1"
+MAX_DAILY=2
+MAX_RECORDS=1500
+DAY=86400
+PRIORITY={"New exact app-domain authorization":100,
+          "Official dated monetization appointment":95,
+          "Recent official commercial news":90,
+          "Observed chart rise":85,
+          "Verified recent release":80,"Recent verified release":80,
+          "Verified app discovery":75,
+          "New relevant opening (first seen)":70,"Current relevant opening (first seen)":65}
+
+def limit():
+    """An operator can reduce/disable the cap, never increase it above pilot."""
+    text=os.environ.get("SCOUT_AUTO_LIMIT","2")
+    return int(text) if text in {"0","1","2"} else 0
+
+def free_ready():
+    if os.environ.get("APPGOBLIN_FREE_APPROVED")!="1" or not re.fullmatch(r"[A-Za-z0-9._~-]{12,256}",os.environ.get("APPGOBLIN_API_KEY","")):return False
+    # Consult existing process-wide cooldowns without a network request.
+    from signal_engine import Search
+    from geo_batch import SHARED_GATE
+    return not Search().blocked_status and SHARED_GATE.clock()>=SHARED_GATE.block_until
+
+def state(c):
+    raw=feed.get(c,"aux_attempts",{}).get(STATE)
+    if raw is None:return {"version":1,"records":{},"blocked_until":0}
+    if not isinstance(raw,dict) or raw.get("version")!=1 or not isinstance(raw.get("records"),dict) or len(raw["records"])>MAX_RECORDS:
+        raise ValueError("Automatic Scout ledger needs review; no automatic research.")
+    if type(raw.get("blocked_until")) not in (int,float) or raw["blocked_until"]<0:
+        raise ValueError("Automatic Scout cooldown invalid; no automatic research.")
+    for key,row in raw["records"].items():
+        allowed={"at","status","publisher","bundle","qualification","mau","app","angle","evidence_type","why","capability","sources","draft_reason","subject","body","linkedin","linkedin_note"}
+        if (not re.fullmatch(r"[a-f0-9]{64}",key) or not isinstance(row,dict) or not set(row)<=allowed
+                or type(row.get("at")) not in (int,float) or not 0<row["at"]<=time.time()+60
+                or row.get("status") not in {"reserved","ready","hold","error"}
+                or not isinstance(row.get("publisher"),str) or not 0<len(row["publisher"])<=250
+                or not exact_id(row.get("bundle"))):
+            raise ValueError("Automatic Scout attempt ledger invalid; no automatic research.")
+        for field in allowed-{"at","mau","sources"}:
+            if field in row and (not isinstance(row[field],str) or len(row[field])>4000):raise ValueError("Invalid automatic text field")
+        if row.get("mau") is not None and (type(row["mau"]) not in (int,float) or not 0<=row["mau"]<10**13):raise ValueError("Invalid automatic audience")
+        if "sources" in row and (not isinstance(row["sources"],list) or len(row["sources"])>8 or any(safe_source(u)!=u or not u for u in row["sources"])):raise ValueError("Invalid automatic source")
+        if row.get("status")=="ready" and not all(row.get(k) for k in ("subject","body","linkedin","qualification")):raise ValueError("Incomplete automatic draft")
+    return raw
+
+def save(c,value):
+    all_aux=feed.get(c,"aux_attempts",{})
+    all_aux[STATE]=value
+    feed.put(c,"aux_attempts",all_aux)
+
+def exact_id(value):
+    return isinstance(value,str) and bool(re.fullmatch(r"(?:[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+|[0-9]{5,15})",value))
+
+def candidate_bundle(c,x,publisher_key):
+    bundle=x.get("bundle")
+    if exact_id(bundle):return bundle
+    owner=publisher_key(x.get("company",""))
+    if not owner:return ""
+    # A company signal can be applied automatically only to a unique
+    # previously registered exact app of the same publisher. Multiple apps
+    # are ambiguous; ask the operator which app instead.
+    matches=[ident for ident,a in feed.apps(c).items()
+             if exact_id(ident) and publisher_key(a.get("company",""))==owner
+             and a.get("ad_evidence")]
+    return matches[0] if len(matches)==1 else ""
+
+def candidate_sort(x):
+    return (PRIORITY.get(x.get("kind"),0),x.get("publication_date") or x.get("observed",""),x.get("company",""))
+
+def summary(c,now=None):
+    now=time.time() if now is None else now
+    v=state(c)
+    attempts=sum(row["at"]>now-DAY for row in v["records"].values())
+    return {"attempts":attempts,"limit":limit(),"blocked":v["blocked_until"]>now,"records":v["records"]}
+
+def reserve(c,now=None):
+    from gtm_scout_tab import lead_id,publisher_key,is_completed
+    import gtm_scout_core as core
+    now=time.time() if now is None else now
+    v=state(c);rows=v["records"]
+    if not limit() or v["blocked_until"]>now or len(rows)>=MAX_RECORDS:return None
+    if sum(r["at"]>now-DAY for r in rows.values())>=limit():return None
+    if any(r["status"]=="reserved" and r["at"]>now-DAY for r in rows.values()):return None
+    if c.execute("select count(*) from budget where t>?",(now-DAY,)).fetchone()[0]>=core.GLOBAL_CAP:return None
+    used_pub={r["publisher"] for r in rows.values()};used_app={r["bundle"] for r in rows.values()}
+    current=list({lead_id(x):x for x in feed.cards(c)+feed.legacy_cards(c)}.values())
+    for x in sorted(current,key=candidate_sort,reverse=True):
+        key=lead_id(x);pub=publisher_key(x.get("company",""))
+        if not pub or pub in used_pub or key in rows or is_completed(c,x):continue
+        if not feed.actionable(x) or not feed.fresh_signal(x):continue
+        bundle=candidate_bundle(c,x,publisher_key)
+        if not bundle or bundle in used_app or is_completed(c,dict(x,bundle=bundle)):continue
+        rows[key]={"at":now,"status":"reserved","publisher":pub,"bundle":bundle}
+        save(c,v)
+        return key,dict(x,bundle=bundle)
+    return None
+
+def safe_source(url):
+    if not isinstance(url,str) or len(url)>800:return ""
+    try:
+        u=urlsplit(url)
+        if u.scheme!="https" or not u.hostname or u.username or u.password:return ""
+        # Preserve exact store id only, not arbitrary signed/tracking query data.
+        query=urlencode({"id":parse_qs(u.query)["id"][0]}) if u.hostname=="play.google.com" and len(parse_qs(u.query).get("id",[]))==1 else ""
+        return urlunsplit((u.scheme,u.netloc,u.path,query,""))
+    except ValueError:return ""
+
+def pause_for(brief):
+    """Stop subsequent automatic leads on provider access or free quota failure."""
+    if brief.get("search_blocked_status") in (401,402,403,429):return True
+    errors=list(brief.get("errors") or [])+list((brief.get("appgoblin") or {}).get("errors") or [])
+    if (brief.get("appgoblin") or {}).get("status") in {"disabled","invalid_secret"}:return True
+    return any(re.search(r"\b(?:401|402|403|429)\b|rate.limit|quota (?:exhaust|exceed)|free quota|too many requests",str(x),re.I) for x in errors)
+
+def outcome(brief,card):
+    from gtm_scout_tab import publisher_key
+    q=audience(brief,card)
+    identity=brief.get("identity") or {}
+    if q["exact"] and publisher_key(identity.get("publisher",""))!=publisher_key(card.get("company","")):
+        q=dict(q,qualified=False,status="Hold · current store publisher differs from the discovered signal; verify ownership")
+    plan=draft_plan(brief,card,q)
+    # Only compact evidence-backed fields needed for private rendering,
+    # not raw briefs, POC fields, query prompts or provider error content.
+    result={"status":"ready" if plan["draft_ready"] else "hold",
+            "qualification":plain(q["status"],250),"mau":q["mau"],
+            "app":plain(identity.get("app"),150),"angle":plain(plan["angle"],250),
+            "evidence_type":plain(plan["evidence_type"],350),"why":plain(plan["reason"],1600),
+            "capability":plain(plan["capability"],250),
+            "sources":list(dict.fromkeys(s for s in (safe_source(u) for u in plan.get("sources",[])) if s))[:8],
+            "draft_reason":plain(plan["draft_reason"],350)}
+    if plan["draft_ready"]:
+        result.update(subject=plain(plan["subject"],250),body=plan["body"][:4000],
+                      linkedin=plain(plan["linkedin"],1000),linkedin_note=plain(plan.get("linkedin_note"),250))
+    return result
+
+def complete(c,key,value,blocked=False,now=None):
+    now=time.time() if now is None else now
+    v=state(c);row=v["records"].get(key)
+    if not row or row["status"]!="reserved":raise ValueError("Automatic Scout reservation already finalized")
+    row.update(value)
+    if blocked:v["blocked_until"]=max(v["blocked_until"],now+DAY)
+    save(c,v)
+
+def default_research(bundle):
+    from signal_engine import Desk
+    from evidence_library import Bookmarks
+    book=Bookmarks(os.environ.get("PUBLISHER_SIGNAL_DB","publisher_signal.sqlite"))
+    return Desk().research(bundle,recipient_focus="Ad monetization",deep=True,economical=True,reviewed_sources=book.find)
+
+def execute(c,change,*,research=None,ready=None):
+    """Explicit operator-run follow-on only. Claim/finish short transactions
+    through the shared authority; never keep a lease open while researching.
+    Lost reservation writes fail closed; no alternate local ledger."""
+    research=research or default_research
+    ready=ready or free_ready
+    if not ready():return {"finished":0,"status":"free AppGoblin approval/configuration unavailable"}
+    finished=0
+    for _ in range(limit()):
+        if not ready():break
+        with change():
+            with c:reservation=reserve(c)
+        if not reservation:break
+        key,card=reservation
+        try:
+            result=research(card["bundle"])
+            value=outcome(result,card)
+            blocked=pause_for(result)
+        except Exception:
+            value={"status":"error","qualification":"Hold · research unavailable; review manually","draft_reason":"No verified result returned."}
+            # A provider or processing failure consumes this attempt. Do not
+            # start a second lead in an uncertain quota state.
+            blocked=True
+        with change():
+            with c:complete(c,key,value,blocked)
+        finished+=1
+        if blocked:return {"finished":finished,"status":"Provider pause · no further automatic research today"}
+    return {"finished":finished,"status":"Automatic shortlist checked within the rolling daily allowance"}
+
+def matching(records,x,publisher_key):
+    pub=publisher_key(x.get("company",""))
+    bundle=x.get("bundle")
+    # New event of the same already researched publisher should not repeat
+    # provider calls. But don't display prior app draft under another bundle.
+    for row in records.values():
+        if pub and row["publisher"]==pub and (not bundle or row["bundle"]==bundle):
+            return row
+    return None
