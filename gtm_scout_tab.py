@@ -229,6 +229,10 @@ def lead_view(x):
         signal=f"New advertising authorization linked to {x.get('label','a demand partner')}; live demand not confirmed."
         pitch="Explore whether TapMind can add distinct demand to their existing programmatic setup."
         priority="New demand signal"
+    elif kind=="New direct app-ads authorization":
+        signal=x.get("reason","New public developer-domain advertising authorization; live mediation unconfirmed.")
+        pitch="Confirm whether this authorization is active, then explore incremental demand on eligible existing inventory."
+        priority="New app-ads.txt signal"
     elif kind=="Verified app discovery":
         signal=x.get("reason","Recent public signal and verified advertising evidence.")
         pitch="Confirm DAU or estimated MAU, traffic GEOs and current mediation before proposing a relevant TapMind opportunity."

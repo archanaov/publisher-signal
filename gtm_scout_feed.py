@@ -243,7 +243,10 @@ def run_daily(c,net=None,clock=None,max_checks=8):
                 source="https://"+a["domain"]+"/app-ads.txt"
                 for k in matching:join_attempts[k+":"+app_id]=join_attempts.get(k+":"+app_id,0)+1
                 try:
-                    p=parse_appads(n.get(source),w["system"])
+                    import scout_appads
+                    canonical=scout_appads.read(c,n,a["domain"],now,__import__("gtm_scout_feed"),core)
+                    if canonical is None:continue
+                    p={k:row[1] for k,row in canonical.items() if row[0]==w["system"]}
                 except Exception:continue
                 for k in sorted(matching & p.keys()):
                     join_attempts[k+":"+app_id]=3
@@ -269,6 +272,9 @@ def actionable(card):
     if card.get("closed_observed"):return False
     if kind=="New exact app-domain authorization":
         return bool(card.get("bundle") and card.get("seller_source") and card.get("programmatic_evidence") and card.get("relationship") in {"DIRECT","RESELLER"})
+    if kind=="New direct app-ads authorization":
+        return bool(card.get("company") and card.get("programmatic_evidence")==card.get("source")
+                    and card.get("relationship") in {"DIRECT","RESELLER"} and card.get("scope"))
     if kind in {"Observed chart rise","Verified recent release","Recent verified release"}:
         return bool(card.get("bundle") and card.get("programmatic_evidence"))
     if kind in {"Current relevant opening (first seen)","New relevant opening (first seen)"}:
@@ -532,6 +538,9 @@ def daily(c,clock=None,net=None,max_checks=8):
         try:discovery_results["app discovery "+w["url"]]=scout_discovery.check(c,n,w,t,__import__(__name__) if __name__!="__main__" else __import__("gtm_scout_feed"),core)
         except Exception as e:discovery_results["app discovery "+w["url"]]="failed: "+str(e)[:150]
     out=run_daily(c,n,t,max_checks);out["aux"]=discovery_results
+    import scout_appads
+    try:out["aux"]["direct app-ads.txt"]=scout_appads.check_due(c,n,t,__import__("gtm_scout_feed"),core)
+    except ValueError:out["aux"]["direct app-ads.txt"]="Ledger needs review; no independent comparisons."
     remaining=lambda:c.execute("select count(*) from budget where t>?",(time.time()-DAY,)).fetchone()[0]<=core.GLOBAL_CAP-6
     # A 30-feed universe may fill the entire request allowance; rotate due
     # sellers and explicitly report deferred lanes rather than exceed quota.
