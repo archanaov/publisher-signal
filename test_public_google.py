@@ -53,6 +53,7 @@ class PublicGoogleTests(unittest.TestCase):
             if u.endswith("sitemap.xml"):
                 entry=("<url><loc>"+target+"</loc></url>") if "admanager" in u else ""
                 return ('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'+entry+'</urlset>').encode()
+            if u=="https://admob.google.com/home/resources/":return b"<main>No matching cases</main>"
             if u==target:
                 return ("<title>Example Reader interstitial experiment</title><main>Example Reader grew app revenue with interstitial ads. "+"It monitored usage and retention throughout the test. "*8+"</main>").encode()
             raise AssertionError(u)

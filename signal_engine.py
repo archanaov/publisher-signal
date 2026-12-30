@@ -440,6 +440,11 @@ def store_signals(text):
         sections=re.split(r"\bWhat[’']?s new\b\s*[:–-]\s*",text,maxsplit=1,flags=re.I)
     notes=re.split(r"\n\s*(?:#{1,6}\s+|App support|Data safety|About the developer|More by|Similar games|Flag as inappropriate)",sections[1],maxsplit=1,flags=re.I)[0][:600] if len(sections)==2 else ""
     features={
+        "financial_transactions":bool(re.search(r"\b(?:digital bank|e.wallet|wallet|banking|savings?|credit cards?|financial services|payments?)\b",main,re.I) and re.search(r"\b(?:pay(?:ing)? bills?|send money|transfer(?:s|ring)? money|account balances?|QR (?:codes?|payments?)|transaction(?:s)?|deposit funds)\b",main,re.I)),
+        "walking_rewards":bool(re.search(r"\b(?:step counter|walking|steps?)\b",main,re.I) and re.search(r"\b(?:rewards?|earn|gift cards?|cash|points?)\b",main,re.I)),
+        "editorial_feed":bool(re.search(r"\b(?:news|headlines?|journalism|articles?|editorial)\b",main,re.I) and re.search(r"\b(?:feed|curat\w+|stories|reading|updates?)\b",main,re.I)),
+        "video_entertainment":bool(re.search(r"\b(?:stream(?:s|ing)?|watch|video|TV)\b",main,re.I) and re.search(r"\b(?:movies?|series|shows?|episodes?|channels?|entertainment)\b",main,re.I)),
+        "language_learning":bool(re.search(r"\b(?:language learning|learn languages?|learn (?:English|Spanish|French)|vocabulary)\b",main,re.I) and re.search(r"\b(?:lessons?|practice|exercises?|quizzes?)\b",main,re.I)),
         "competitive_matches":bool(re.search(r"\b(?:tournaments?|matches|multiplayer|fight clubs?|leaderboards?)\b",main,re.I) and re.search(r"\b(?:players?|opponents?|competitions?|races?|fighters?)\b",main,re.I)),
         "level_puzzles":bool(re.search(r"\b(?:puzzles?|puzzle games?|bubble shooter|match[- ]?3|crosswords?)\b",main,re.I) and re.search(r"\b(?:levels?|solve|solving|complete|completing|hints?)\b",main,re.I)),
         "vehicle_racing":bool(re.search(r"\b(?:racing|rally|driving|parking)\b",main,re.I) and re.search(r"\b(?:cars?|vehicles?|tracks?|races?)\b",main,re.I)),
@@ -607,7 +612,7 @@ class Desk:
                     out["partner_public_errors"]=partner.errors
                     initial=ranked_suggest(exact,out["evidence"],out["appgoblin"],recipient_focus)
                 direct_evidence=out["evidence"][:]
-                if initial and initial.get("score",0)>=94 and initial.get("angle","").startswith("Historical ") and initial.get("level")!="qualification" and not exact.get("website_links") and not (reviewed_sources and reviewed_sources(exact["publisher"])):
+                if initial and initial.get("score",0)>=94 and initial.get("angle","").startswith("Historical ") and initial.get("level")!="qualification" and not initial.get("cached_historical_case") and not exact.get("website_links") and not (reviewed_sources and reviewed_sources(exact["publisher"])):
                     out["efficient_early_exit"]=True
                 if source_only or out.get("efficient_early_exit"):
                     out["recommendation"]=initial;out["pitch"]=(initial or {}).get("opener")
@@ -1298,6 +1303,7 @@ class Desk:
                     out["pitch"]=(out["recommendation"] or {}).get("opener")
             for item in out["evidence"]:
                 item.pop("_text",None)
+                item.pop("precomputed_specifics",None)
             out["coverage"]={
                 "Store identity":"Verified" if out.get("identity") else "Not verified",
                 "Store-linked website":"Read" if any(x["status"]=="Read" for x in out["website_checks"]) else "Unavailable" if out["website_checks"] else "No developer website found / not read",
@@ -1305,7 +1311,7 @@ class Desk:
                 "AppGoblin":"Available (modeled)" if (out.get("appgoblin") or {}).get("summaries") else "Not available",
                 "Parent ownership":"Verified" if out.get("parent_company") else "Not established / not needed for confirmed issuer",
                 "Financial/business report":"Verified source read" if any(x.get("business_signal") and not x.get("context_only") for x in out["evidence"]) else "No usable report verified",
-                "Partner monetization case":"Verified source read" if any(x.get("monetization") and not x.get("context_only") for x in out["evidence"]) else "No usable case verified",
+                "Partner monetization case":"Verified source read" if any(x.get("monetization") and not x.get("context_only") and not x.get("cached_historical_case") for x in out["evidence"]) else "Previously verified; current source read unavailable" if any(x.get("cached_historical_case") for x in out["evidence"]) else "No usable case verified",
                 "Recent ad-monetization news":"Verified source read" if any(x.get("news_signal") and not x.get("context_only") for x in out["evidence"]) else "No usable news verified",
             }
             out["search_rpc_calls"]=getattr(client,"index",None)
