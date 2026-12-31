@@ -2,6 +2,16 @@
 import re
 
 PROPOSALS={
+    "Historical responsive banner geometry": (
+        "Layout-preserving banner demand",
+        "If those adaptive banners still run, TapMind could test eligible brand, agency and programmatic demand without changing the screen layout.",
+        "Keep banner size policy and placement fixed; compare net revenue per eligible banner request, viewability, render/show rate, retention and purchase conversion across screen sizes and orientations.",
+    ),
+    "Historical reward economy experiment": (
+        "Reward-economy-preserving demand",
+        "If those rewarded ads still run, TapMind could test additional demand while keeping the chosen reward amounts and player eligibility fixed.",
+        "Hold reward amount, frequency and eligibility fixed; compare net revenue per eligible reward request, completion, reward uptake, total revenue including IAP and retention.",
+    ),
     "Historical short-dwell banner yield": (
         "Lightweight fast-render demand",
         "If those banner units are still eligible, TapMind could test compatible brand, agency and programmatic demand while protecting load time rather than adding interruptions.",
@@ -98,4 +108,12 @@ def action_candidates(case,app):
         add("Historical mediation consolidation and ad quality",f"I read how {app} previously consolidated mediation to improve ad quality and retention.","Prior fragmentation harmed the experience; test compatible demand within the existing system rather than ask for another mediation platform.",9)
     if p:=passage(r"\b(?:A/B tests?|A/B tested|tested|testing|evaluated|experimented with)\b[^.!?]{0,130}\bbanner ads?\b",r"\bbanners?(?: ads?)?\b[^.!?]{0,110}\b(?:as much revenue as|comparable revenue to|matched|outperformed|earned more than)\b[^.!?]{0,55}\binterstitials?\b",r"\b(?:user experience|retention|organic downloads|reviews)\b"):
         add("Historical banner versus fullscreen yield",f"I read how {app} previously tested banners alongside interstitials.","The historical format comparison suggests testing existing non-fullscreen yield first, rather than increasing interruption frequency.",9)
+    # A responsive banner's size policy is a distinct UX intervention.
+    # Do not attribute its historical format uplift to incremental demand.
+    if p:=passage(r"\b(?:adopted|decided to adopt|implemented|tested|introduced|rolled out)\b[^.!?]{0,100}\badaptive banners?\b",r"\b(?:screen sizes?|device orientations?|screen dimensions?)\b",r"\b(?:user experience|engagement|CTR|click.through|layout)\b"):
+        add("Historical responsive banner geometry",f"I read how {app} previously adopted adaptive banners for different screen sizes.", "The experiment changes format geometry, not auction demand. Test compatible incremental demand at the same layout and compare rendering, viewability and yield separately from format changes.",10)
+    # Reward amount changes alter the supply of completed impressions;
+    # the resulting revenue growth cannot be treated as demand uplift.
+    if p:=passage(r"\b(?:A/B tests?|A/B tested|tested|experimented with|varied)\b[^.!?]{0,110}\b(?:reward amounts?|reward values?|coin incentives?)\b",r"\brewarded (?:video )?(?:ads?|completion|videos?)\b",r"\b(?:watching rewarded videos|impressions per daily active user|completion|reward uptake|player retention)\b"):
+        add("Historical reward economy experiment",f"I read how {app} previously tested reward amounts for opt-in video.", "The completed reward-economy experiment may change uptake and impression volume. Preserve the reward and eligibility while measuring the separate effect of additional demand.",8)
     return rows

@@ -388,6 +388,7 @@ def render_research(st,x,key,c=None):
     focus=recipient_focus(poc_title if poc_verified else "")
     requested=st.button("Research this lead",key="scout_research_go_"+key)
     if requested or (opened and bool(inferred) and target==inferred):
+        st.session_state.pop("scout_research_result",None)
         from signal_engine import Desk
         from brief_cache import key as cache_key,get as cache_get,put as cache_put
         from evidence_library import Bookmarks
@@ -398,10 +399,16 @@ def render_research(st,x,key,c=None):
                 revision=book.path.stat().st_mtime_ns if book.path.is_file() else 0
                 k=cache_key(target,focus,True,True,revision)
                 result=cache_get(cache,k)
+                # Reopening a cached result must not extend its age. Use the
+                # original check time (or start of a real research attempt),
+                # not the time the Research button was pressed.
+                checked=time.monotonic()
                 if result is None:
                     result=Desk().research(target,recipient_focus=focus,deep=True,economical=True,reviewed_sources=book.find)
-                    cache_put(cache,k,result)
-                st.session_state["scout_research_result"]=(key,result,target,focus,time.monotonic())
+                    cache_put(cache,k,result,now=checked)
+                else:
+                    checked=cache[k][0]
+                st.session_state["scout_research_result"]=(key,result,target,focus,checked)
                 st.session_state["brief"]=result
         except ValueError as e:st.warning(str(e))
     record=st.session_state.get("scout_research_result")
@@ -432,6 +439,25 @@ def render_research(st,x,key,c=None):
     if c is not None and feed.prospect_hold(c,identity.get("publisher",""),target):
         st.info("Resolved publisher is already on a private outreach hold — verify owner and timing. No draft.")
         return
+    # The same publisher may acquire a fresh signal while a research panel
+    # stays open. Use the authoritative feed's related events just as the
+    # automatic shortlist does. A cached result cannot turn new evidence
+    # into a fresh pitch or trigger an extra network request.
+    if c is not None and q["exact"] and x.get("observed"):
+        from scout_outreach import store_id
+        from scout_auto import matching
+        resolved=store_id(identity)
+        current=time.time()
+        start=current-(time.monotonic()-record[4])
+        old={"publisher":publisher_key(x.get("company","")),"bundle":resolved,
+             "at":start,"status":"ready"}
+        scope=dict(x,bundle=resolved)
+        related=tuple(feed.cards(c)+feed.legacy_cards(c))
+        status=matching({"manual":old},scope,publisher_key,now=current,related_signals=related)
+        if status is None or status.get("status")!="ready":
+            st.info("New or changed Scout evidence needs a fresh review. No prior draft is ready. "
+                    "If a cached result is shown, wait for its 15-minute cache to expire before using Research again.")
+            return
     plan=draft_plan(r,x,q,poc_name,poc_title,poc_email,poc_verified)
     if plan["angle"] and q["exact"]:
         st.write("**Best monetization opportunity:** "+plan["angle"])
