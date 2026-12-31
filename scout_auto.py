@@ -98,7 +98,11 @@ def reserve(c,now=None):
     if c.execute("select count(*) from budget where t>?",(now-DAY,)).fetchone()[0]>=core.GLOBAL_CAP:return None
     used_pub={r["publisher"] for r in rows.values()};used_app={r["bundle"] for r in rows.values()}
     current=list({lead_id(x):x for x in feed.cards(c)+feed.legacy_cards(c)}.values())
-    for x in sorted(current,key=candidate_sort,reverse=True):
+    from scout_priority import evaluate
+    def rank(x):
+        bundle=candidate_bundle(c,x,publisher_key)
+        return (evaluate(x,current,bundle=bundle)["score"],candidate_sort(x))
+    for x in sorted(current,key=rank,reverse=True):
         key=lead_id(x);pub=publisher_key(x.get("company",""))
         if not pub or pub in used_pub or key in rows or is_completed(c,x):continue
         if not feed.actionable(x) or not feed.fresh_signal(x):continue

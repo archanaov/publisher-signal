@@ -1,0 +1,61 @@
+"""Completed, exact-app public case experiments with specific test safeguards."""
+import re
+
+PROPOSALS={
+    "Historical app-open frequency cap": (
+        "App-open yield and user-experience protection",
+        "If those units still run, TapMind could add brand, agency and programmatic demand while keeping your existing ad cap.",
+        "Compare net ad revenue per active user, retention and time to first core task at the current frequency.",
+    ),
+    "Historical optional feature unlock": (
+        "Reward-value protection",
+        "If those unlocks still run, TapMind could add brand, agency and programmatic demand without changing rewards or increasing ad frequency.",
+        "Compare net revenue per completed reward, reward uptake and purchase conversion.",
+    ),
+    "Historical auction yield with stability protection": (
+        "Lightweight integration and fail-safe",
+        "TapMind could test compatible additional demand through lightweight integration while monitoring ad load time and stability.",
+        "Confirm current mediation; compare net revenue per eligible request, fill, ad load time and crash rate.",
+    ),
+    "Historical segmented rewarded rollout": (
+        "Purchase-safe incremental rewarded demand",
+        "If those placements still run, TapMind could add brand, agency and programmatic demand while preserving eligibility, reward value and cooldown.",
+        "Compare total net revenue per player including purchases, rewarded completion, purchase conversion and retention in the same segment and cooldown.",
+    ),
+}
+
+def action_candidates(case,app):
+    if (case.get("context_only") or not case.get("exact_app") or not case.get("monetization") or not case.get("source") or case.get("read_mode") not in {"page text","article extract"}):
+        return []
+    t=re.sub(r"\s+"," ",str(case.get("_text","")).replace("–","-").replace("—","-")).strip()
+    if not t:return []
+    result=r"\b(?:ad revenue|total revenue|overall revenue|eCPMs?|ARPDAU|ARPU|yield|retention|completion rate|purchase conversion|IAP|stability|crash rate)\b"
+    done=r"\b(?:increased?|grew|improved|boosted|lifted|achieved|maintained|reduced|preserved|stability rate|steady retention|retention was steady)\b"
+    uncertain=r"\b(?:plans?|planned|planning|will|would|could|might|may|considering|intends?|never|not)\b"
+    unrelated=r"\b(?:another app|different app|other title|separate app|other game)\b"
+    def passage(action,*guards):
+        for hit in re.finditer(action,t,re.I):
+            sentence=t[max(0,hit.start()-100):hit.start()].rsplit(".",1)[-1]
+            if re.search(uncertain,sentence,re.I):continue
+            context=t[max(0,hit.start()-350):min(len(t),hit.end()+850)]
+            if re.search(unrelated,context,re.I):continue
+            if all(re.search(g,context,re.I) for g in (*guards,result,done)):return context
+        return ""
+    rows=[]
+    def add(angle,hook,why,priority=7):
+        rows.append((angle,why+" The historical experiment does not establish the current stack or results.",hook+" "+PROPOSALS[angle][1]+" Open to a quick 15-minute call?",hook,priority))
+    if p:=passage(r"\b(?:integrated|implemented|introduced|launched|deployed|tested|rolled out)\b[^.!?]{0,110}\bapp[- ]open ads?\b",r"\b(?:capp?ed|capping|limited|frequency cap|twice a day|two opens per day)\b",r"\b(?:retention|user experience|listener experience|negative reviews)\b"):
+        cap="a two-per-day app-open cap" if re.search(r"\b(?:twice a day|two opens per day|two per day|2 per day|twice daily)\b",p,re.I) else "an app-open ad cap"
+        add("Historical app-open frequency cap",f"I read how {app} earlier tested {cap}.","The completed experiment explicitly capped app-open ads and monitored user experience.")
+    if p:=passage(r"\b(?:tested|implemented|introduced|enabled|rolled out|launched)\b[^.!?]{0,160}\brewarded (?:video )?(?:ads?|ad placements?|placements?)\b",r"\b(?:non[- ]pay(?:ers?|ing (?:players|users))|free players)\b",r"\b(?:segmentation|cooldown|capping|ad gates|D30\+?)\b"):
+        add("Historical segmented rewarded rollout",f"I read how {app} earlier tested rewarded ads for non-paying users with segmentation and frequency controls.","The completed experiment explicitly segmented non-payers with safeguards.",9)
+    reward=r"\b(?:voice effects?|effects?|filters?|templates?)\b"
+    if p:=passage(r"\b(?:implemented|introduced|offered|provided|used|added|tested|integrated|let|allowed)\b[^.!?]{0,140}\brewarded (?:video )?ads?\b",reward,r"\b(?:one rewarded (?:video )?ad for each|per (?:voice )?effect|unlock|opt[- ]in|option(?:al)?|in exchange|A/B test)\b"):
+        # Tie a named feature to an actual unlock, not a random item in the article.
+        match=re.search(r"\b(?:unlock(?:ing)?|for each|in exchange for|per)\b[^.!?]{0,55}?("+reward+r")",p,re.I)
+        if match:
+            item=match.group(1).lower()
+            add("Historical optional feature unlock",f"I read how {app} earlier tested optional rewarded ads for {item}.","The case documents a feature-level opt-in value exchange, not a guessed placement.")
+    if p:=passage(r"\b(?:implemented|introduced|adopted|switched|moved|tried|tested|integrated)\b[^.!?]{0,140}\b(?:real[- ]time |in[- ]app )?bidding\b",r"\b(?:crashes?|crash rate|instability|stability|stable|SDKs?|operational hiccups)\b",r"\b(?:eCPMs?|ARPDAU|revenue|operational efficiency)\b"):
+        add("Historical auction yield with stability protection",f"I read how {app} earlier tested bidding to improve yield while addressing stability and overhead.","The completed auction work addresses monetization and earlier performance constraints, not current crashes.")
+    return rows

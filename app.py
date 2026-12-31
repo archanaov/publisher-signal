@@ -103,6 +103,54 @@ with analysis_tab:
                 st.caption("AppGoblin matched the exact app ID; current store availability and publisher identity remain unverified. Confirm before outreach.")
         for err in r["errors"]:
             st.error(err)
+        if (r.get("recommendation") or {}).get("hold_outreach"):
+            rec=r["recommendation"]
+            st.warning(rec["angle"]+" — "+rec["why"])
+            st.link_button("Official notice",rec["source"])
+        elif r.get("pitch"):
+            rec=r["recommendation"]
+            st.subheader("Best opportunity: "+rec["angle"])
+            decision=rec.get("decision") or {}
+            if decision:
+                st.caption("Evidence strength: "+decision["evidence_strength"])
+                if decision.get("current_problem"):
+                    st.write("**Publisher's stated objective:** "+decision["current_problem"])
+                if decision.get("test_action"):
+                    st.write("**What to test:** "+decision["test_action"])
+                if decision.get("validation"):
+                    st.write("**How to measure it:** "+decision["validation"])
+            st.write(rec["why"])
+            if rec.get("selected_usp") and rec["selected_usp"]["key"]!="qualify":
+                u=rec["selected_usp"]
+                st.write(f"**Best-fit TapMind USP:** {u['key']}")
+                st.caption(u["why"])
+                st.caption("TapMind capabilities are operator-provided; no publisher performance or integration result is guaranteed.")
+            st.caption(f"Strongest matched angle: {rec.get('score',0)} research points (heuristic, not a performance forecast).")
+            for j,source in enumerate(rec.get("sources") or [rec["source"]],1):
+                st.link_button(f"Evidence behind this opener {j}",source)
+            if decision.get("competing_strategies"):
+                with st.expander("Why this opportunity first?"):
+                    for option in decision["competing_strategies"]:
+                        st.write("**"+option["angle"]+"** · "+option["evidence"])
+                        st.caption(option["reason"])
+                        if option.get("source"):st.link_button("Source for "+option["angle"],option["source"])
+            elif rec.get("alternatives"):
+                with st.expander("Other angles considered"):
+                    for option in rec["alternatives"]:
+                        st.write(f"{option['angle']} ({option.get('score',0)} research points): {option['why']}")
+                        if option.get("source"):st.link_button("Source for "+option["angle"],option["source"])
+            st.caption("Exact ad placements are named only when a source documents them. Store ad disclosures do not prove a specific placement.")
+            if r.get("contact_context_source"):
+                st.link_button("Source you supplied for the contact context",r["contact_context_source"])
+            if r.get("contact_context_missing_source"):
+                st.caption("The contact sentence was left out because a direct public source was missing or it referenced an internal research estimate.")
+            short=rec.get("linkedin_opener") or r["pitch"]
+            if r.get("contact_context_source"):
+                prefix=r["pitch"].split("\n\n",1)[0]
+                short=prefix+"\n\n"+short
+            st.text_area("LinkedIn opener (draft only)",short,height=120)
+            with st.expander("Longer outreach draft"):
+                st.text_area("Detailed draft",r["pitch"],height=180)
         report=r.get("appgoblin")
         if report:
             st.link_button("AppGoblin app report",report["source"])
@@ -183,39 +231,6 @@ with analysis_tab:
                 st.caption("Articles were found and read, but none passed the evidence check. See Article checks. Other available evidence may still inform the opener.")
             else:
                 st.caption("No matching public article surfaced in this search. Other available evidence may still inform the opener.")
-        if (r.get("recommendation") or {}).get("hold_outreach"):
-            rec=r["recommendation"]
-            st.warning(rec["angle"]+" — "+rec["why"])
-            st.link_button("Official notice",rec["source"])
-        elif r.get("pitch"):
-            rec=r["recommendation"]
-            st.subheader(rec["angle"])
-            st.write(rec["why"])
-            if rec.get("selected_usp") and rec["selected_usp"]["key"]!="qualify":
-                u=rec["selected_usp"]
-                st.write(f"**Best-fit TapMind USP:** {u['key']}")
-                st.caption(u["why"])
-                st.caption("TapMind capabilities are operator-provided; no publisher performance or integration result is guaranteed.")
-            st.caption(f"Strongest matched angle: {rec.get('score',0)} research points (heuristic, not a performance forecast).")
-            for j,source in enumerate(rec.get("sources") or [rec["source"]],1):
-                st.link_button(f"Evidence behind this opener {j}",source)
-            if rec.get("alternatives"):
-                with st.expander("Other angles considered"):
-                    for option in rec["alternatives"]:
-                        st.write(f"{option['angle']} ({option.get('score',0)} research points): {option['why']}")
-                        st.link_button("Source for "+option["angle"],option["source"])
-            st.caption("Exact ad placements are named only when a source documents them. Store ad disclosures do not prove a specific placement.")
-            if r.get("contact_context_source"):
-                st.link_button("Source you supplied for the contact context",r["contact_context_source"])
-            if r.get("contact_context_missing_source"):
-                st.caption("The contact sentence was left out because a direct public source was missing or it referenced an internal research estimate.")
-            short=rec.get("linkedin_opener") or r["pitch"]
-            if r.get("contact_context_source"):
-                prefix=r["pitch"].split("\n\n",1)[0]
-                short=prefix+"\n\n"+short
-            st.text_area("LinkedIn opener (draft only)",short,height=120)
-            with st.expander("Longer outreach draft"):
-                st.text_area("Detailed draft",r["pitch"],height=180)
         st.caption(f"{r.get('search_rpc_calls',r['searches'])} general search service requests · {r.get('google_public_calls',0)} Google public reads · {r.get('sec_calls',0)} SEC reads · {(r.get('appgoblin') or {}).get('calls',0)} AppGoblin calls · {r['elapsed_sec']} s")
         if r["identity"]:
             cat=catalog_matches(r["identity"]["app"],r["identity"]["publisher"])

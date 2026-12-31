@@ -57,6 +57,37 @@ class StoreWebsite(unittest.TestCase):
         self.assertFalse(any('evil.org' in str(e) for e in c.events))
         self.assertNotIn(AD_BODY,str(x))
     @patch('signal_engine.signals',return_value=None)
+    def test_direct_store_website_current_objective(self,_):
+        from datetime import date
+        class ObjectiveClient(Client):
+            def fetch_articles(self,urls,objective):
+                out=super().fetch_articles(urls,objective)
+                for row in out["results"]:
+                    if row["url"]==ADS:
+                        row["full_content"]="Wordtrail Adventures' current priority is protecting subscription conversion while growing ad revenue. "+AD_BODY
+                        row["publish_date"]=date.today().isoformat()
+                return out
+        x=Desk(lambda:ObjectiveClient()).research("trail.word",deep=True)
+        self.assertEqual(x["recommendation"]["objective"]["family"],"purchase")
+        self.assertIn(ADS,x["recommendation"]["sources"])
+        self.assertIn("Current dated exact-app objective",x["recommendation"]["decision"]["evidence_strength"])
+
+    @patch('signal_engine.signals',return_value=None)
+    def test_direct_website_no_ad_policy_supersedes_store_disclosure(self,_):
+        class PolicyClient(Client):
+            def fetch_articles(self,urls,objective):
+                out=super().fetch_articles(urls,objective)
+                for row in out["results"]:
+                    if row["url"]==SITE:
+                        row["full_content"]="There are no ads in Wordtrail Adventures. Wordtrail Adventures is an independent nonprofit. Development is supported by grants and donations. "+HOME
+                return out
+        x=Desk(lambda:PolicyClient()).research("trail.word",deep=True)
+        self.assertTrue(x["recommendation"]["hold_outreach"])
+        self.assertEqual(x["recommendation"]["hold_reason"],"publisher_policy_no_ads")
+        self.assertFalse(x["pitch"])
+        self.assertIn(SITE,x["recommendation"]["sources"])
+
+    @patch('signal_engine.signals',return_value=None)
     def test_premium_no_ads_is_specific_qualification_when_free_ads_unverified(self,_):
         from pitch import ranked_suggest
         row={'url':ADS,'title':'Wordtrail Adventures Premium','_text':'Wordtrail Adventures offers a paid subscription with no ads and extra puzzles. '+('Enjoy daily word games. '*5)}

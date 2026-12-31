@@ -1,4 +1,6 @@
 import re
+from case_actions import action_candidates, PROPOSALS
+from opportunity_reasoning import current_objectives, compare_opportunities, publisher_no_ads_policy
 
 MARKETS = ("India", "Brazil", "Indonesia", "Japan", "Mexico", "United States", "Latin America", "South Korea", "Saudi Arabia")
 DEMAND="TapMind brings programmatic demand alongside direct budgets from agencies and brands."
@@ -182,7 +184,7 @@ def strategic_case_hooks(case, app, identity):
             why=f"The read exact-app case documents completed work on {description} and nearby commercial/UX evidence. The live setup and current results are unverified."
             matches.append((angle,why,hook+" "+question+" Open to a quick 15-minute call?",hook,priority))
             break
-    return matches
+    return matches+action_candidates(case,app)
 
 
 def concrete_reward_value(text):
@@ -476,6 +478,12 @@ def assessment(option, identity):
     """Separate proposed test from observed signal; avoid promises of uplift."""
     angle=option["angle"].casefold()
     guard=product_ad_guard(identity)
+    if option.get("angle") in PROPOSALS:
+        return PROPOSALS[option["angle"]][2]+" Run the comparison "+guard+"."
+    if option.get("objective"):
+        return "Compare "+option["objective"]["metric"]+". Run the comparison "+guard+"."
+    if option.get("joint_hypothesis"):
+        return "Compare "+option["joint_hypothesis"]["metric"]+". Run the comparison "+guard+"."
     if option.get("level")=="qualification":
         return "Confirm current ad formats, eligible ad volume and mediation before proposing a test."
     if "health" in angle or "finance" in angle or "brand" in angle:
@@ -527,6 +535,12 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
         result=_option("Hold: publisher announced app closure",100,why,"",lifecycle["source"],"qualification",extra=(base,))
         result.update(linkedin_opener="",hold_outreach=True,alternatives=[],selected_usp={"key":"qualify","score":0,"why":why,"line":""},usp_alternatives=[])
         return result
+    no_ads=next((policy for row in evidence if (policy:=publisher_no_ads_policy(row,identity))),None)
+    if no_ads:
+        why=no_ads["policy"]+" Hold ad monetization outreach; historic SDK detections, estimated audience and older advertising cases do not override this policy."
+        result=_option("Hold: publisher policy against advertising",100,why,"",no_ads["source"],"qualification",extra=(base,))
+        result.update(linkedin_opener="",hold_outreach=True,hold_reason="publisher_policy_no_ads",alternatives=[],selected_usp={"key":"qualify","score":0,"why":why,"line":""},usp_alternatives=[])
+        return result
     market_status=summaries.get("summary",{}).get("market_status")
     summary_present="summary" in summaries
     known_activity=any(type(metrics.get(k)) in (int,float) and metrics[k]>0 for k in
@@ -567,6 +581,16 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
                 f"I read how {app} designed rewarded videos around player choice. If that format is still part of your strategy, TapMind could improve bid competition without compromising that opt-in experience. Open to a quick 15-minute call?",
                 case["source"],"evidence_based" if ad else "qualification",extra=(base,)))
             continue
+        if ad:
+            for objective in current_objectives(case,identity):
+                angle="Current publisher objective: "+objective["problem"]
+                message=(f"I read that {app} is focusing on {objective['problem']}. "
+                         f"TapMind could {objective['action']} {product_ad_guard(identity)}. "
+                         "Open to a quick 15-minute call?")
+                option=_option(angle,101+objective["priority"],objective["evidence"],message,
+                               objective["source"],extra=(base,))
+                option["objective"]=objective
+                options.append(option)
         # The user's outreach is exclusively ad monetization; sponsorship evidence
         # is background only and cannot produce a sponsorship or brand deal pitch.
         if ad and case.get("liveops_signal") and case.get("exact_app") and case.get("read_mode") in {"page text","article extract"}:
@@ -730,6 +754,23 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
     detected_count=summaries.get("sdk_scan",{}).get("ad_vendor_count")
     review_flags=identity.get("review_keywords",[])
     rating_decline=bool(tr and tr["rating"] is not None and tr["rating"]<=-.05)
+    # Cross-source decision: a modeled yield gap alone calls for a revenue test.
+    # When store reviews independently flag performance and a broad SDK footprint
+    # is detected, prioritize a low-overhead delivery test over more ad volume.
+    # No causal inference from the estimate, code scan, or reviews.
+    if ad and tr and review_flags and type(detected_count) is int and detected_count>=8:
+        active,rev=tr.get("actives"),tr.get("ad_rev")
+        if type(active) in (int,float) and type(rev) in (int,float) and active>=-.10 and (1+rev)/(1+active)-1<=-.20:
+            guard=product_ad_guard(identity)
+            option=_option("Converging yield and performance signals",93,
+                f"Modeled ad revenue per weekly active user fell {1-(1+rev)/(1+active):.0%} through {tr['through']}. "
+                f"The SDK scan detects {detected_count} ad vendors and independent listing reviews mention {', '.join(review_flags)}. "
+                "This convergence prioritizes a low-overhead test over greater ad frequency; it does not establish a cause, live SDK stack or measured ARPDAU.",
+                f"For {app}, could the existing ads earn more {guard}? TapMind could run a lightweight demand test and compare net revenue per request with load time, without adding more ads. Worth a quick chat?",
+                ag,extra=(base,))
+            option["joint_hypothesis"]={"family":"performance","action":"Test additional demand through a lightweight integration on existing placements, retaining current ad frequency.",
+                "metric":"Net revenue per eligible request, show rate, ad load time, crash and ANR rates"+(", total revenue per active user and purchase conversion" if paid or may_hybrid else "")}
+            options.append(option)
     if ad and type(detected_count) is int and detected_count>=8 and (review_flags or rating_decline):
         options.append(_option("Lightweight demand with performance protection",83,
           f"AppGoblin detects {detected_count} distinct ad vendors. "+
@@ -998,11 +1039,19 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
             winner["modeled_trend"]=tr
     if identity.get("website_ad_source") or identity.get("website_feature_source") or identity.get("ad_free_premium_source"):
         winner["sources"]=list(dict.fromkeys(x for x in [*winner.get("sources",[]),identity.get("website_ad_source"),identity.get("website_feature_source"),identity.get("ad_free_premium_source")] if x))
-    usp_options=rank_usps(identity,report,winner,recipient_focus)
+    if winner.get("objective"):
+        objective=winner["objective"]
+        usp_options=[{"key":objective["family"],"score":100,"why":"Matches the publisher’s dated stated objective rather than a generic demand pitch.","line":"TapMind could "+objective["action"]+"."}]
+    elif winner.get("joint_hypothesis"):
+        usp_options=[{"key":"Lightweight demand integration","score":100,"why":"Usage/yield estimates and independently reported review concerns favor an overhead-controlled test, not more ad opportunities.","line":winner["joint_hypothesis"]["action"]}]
+    else:
+        usp_options=rank_usps(identity,report,winner,recipient_focus)
     winner["selected_usp"]=usp_options[0]
     winner["usp_alternatives"]=usp_options[1:]
-    winner["linkedin_opener"]=smart_linkedin(winner,app,identity,usp_options[0])
-    if (winner.get("case_hook") or winner["angle"] in {route[1] for route in product_routes}) and usp_options[0].get("line"):
+    winner["linkedin_opener"]=winner["opener"] if winner.get("objective") or winner.get("joint_hypothesis") else smart_linkedin(winner,app,identity,usp_options[0])
+    if winner["angle"] in PROPOSALS:
+        winner["opener"]=winner["linkedin_opener"]
+    elif (winner.get("case_hook") or winner["angle"] in {route[1] for route in product_routes}) and usp_options[0].get("line"):
         ask="Open to a quick 15-minute call?"
         winner["opener"]=winner["opener"].removesuffix(ask).rstrip()+" "+usp_options[0]["line"]+" "+ask
     if (winner["angle"]=="Historical reward value exchange" and "try new cars" in winner.get("case_hook","")) or (winner["angle"]=="Historical mediation network diversification" and "rather than add more ads" in winner.get("case_hook","")):
@@ -1021,7 +1070,9 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
     # Explain the decision internally, rather than expose modeled data in outreach.
     winner["decision"]={
         "selected_angle":winner["angle"],
-        "evidence_strength":("Previously read historical evidence; current read unavailable" if winner.get("cached_historical_case") else
+        "evidence_strength":("Converging modeled and independent store evidence; hypothesis only" if winner.get("joint_hypothesis") else
+            "Current dated exact-app objective" if winner.get("objective") else
+            "Previously read historical evidence; current read unavailable" if winner.get("cached_historical_case") else
             "Read exact-app historical evidence" if winner.get("case_exact_app") else
             "Read historical evidence; scope to verify" if winner.get("case_hook") else
             "Qualified hypothesis, not observed problem" if winner.get("level")=="qualification" else
@@ -1029,6 +1080,9 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
         "why_this_capability":usp_options[0].get("why") or usp_options[0].get("reason") or usp_options[0].get("name"),
         "validation":assessment(winner,identity),
         "runner_up":distinct[1]["angle"] if len(distinct)>1 else None,
+        "competing_strategies":compare_opportunities(distinct,winner),
+        "test_action":winner.get("objective",{}).get("action") or winner.get("joint_hypothesis",{}).get("action") or usp_options[0].get("line"),
+        "current_problem":winner.get("objective",{}).get("problem"),
     }
     winner["why"]+=" Suggested validation: "+winner["decision"]["validation"]
     return winner
@@ -1125,7 +1179,10 @@ def rank_usps(identity, report, option, recipient_focus=None):
         return [{"key":"qualify","score":0,"why":"No active ads or usable monetization opportunity verified.","line":""}]
     add("Balanced demand",50,"Use the 40/60 mix only when no stronger technical or market-specific capability is supported.",
         "TapMind combines 40% direct advertiser demand with 60% programmatic demand.")
-    if angle=="Historical render-rate optimization":
+    if angle in PROPOSALS:
+        key,line,_=PROPOSALS[angle]
+        add(key,101,"Matches the completed experiment and its documented safeguards; confirm the active setup.",line)
+    elif angle=="Historical render-rate optimization":
         add("Lightweight integration and fail-safe",100,"The verified case identifies render performance and ad refresh as the prior optimization focus, not a current defect.",
             "TapMind could add compatible demand with lightweight integration and a fail-safe, preserving the product experience and rendering metrics.")
     elif angle=="Historical transparent supply-path strategy":

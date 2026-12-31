@@ -464,11 +464,15 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
         if prepared and feed.prospect_hold(c,x.get("company",""),prepared.get("bundle","")):
             return {"status":"hold","qualification":"Existing relationship / on hold","draft_reason":"Verify owner and timing; no outreach draft."}
         return prepared
+    from scout_priority import evaluate
+    ranking_signals=tuple(opportunities)
+    def assessment(x):
+        return evaluate(x,ranking_signals,bundle=candidate_bundle(c,x,publisher_key))
     def rank(x):
         prepared=safe_prepared(x)
         return ((prepared or {}).get("status")=="ready",
-                bool(x.get("person")) and x.get("kind")=="Official dated monetization appointment",
-                candidate_sort(x))
+                (prepared or {}).get("status") not in {"hold","error"},
+                assessment(x)["score"],candidate_sort(x))
     opportunities.sort(key=rank,reverse=True)
     unique=[];publishers=set();bundles=set();related=[]
     for x in opportunities:
@@ -497,7 +501,10 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
         for x in opportunities[:30]:
             v=lead_view(x)
             st.markdown("### "+v["title"])
-            st.caption(v["priority"]+" | Found "+x["observed"][:10])
+            a=assessment(x)
+            st.caption(a["priority"]+" · "+v["priority"]+" | Found "+x["observed"][:10])
+            st.write("**Why prioritize:** "+a["reason"])
+            if not safe_prepared(x):st.caption("Next: "+a["next_action"])
             st.write("**Why now:** "+v["signal"])
             st.write("**Who to contact:** "+v["contact"])
             prepared=safe_prepared(x)

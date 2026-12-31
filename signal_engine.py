@@ -756,7 +756,7 @@ class Desk:
                         out["website_calls"]+=1
                         read_pairs=[]
                         try:
-                            raw=client.fetch_articles([x['url'] for x in batch],f"Open actual publisher pages linked by the official store for {app} ({name}). Preserve visible markdown navigation links to the exact app, advertising, news, product, investor, FAQ and privacy pages; extract concrete ad-funded product, format, subscription and monetization facts, plus any official app end-of-service notice and effective date with its complete surrounding sentence. No personal data or inferred active SDKs.")
+                            raw=client.fetch_articles([x['url'] for x in batch],f"Open actual publisher pages linked by the official store for {app} ({name}). Preserve visible markdown navigation links to the exact app, advertising, news, product, investor, FAQ and privacy pages; extract concrete ad-funded product, format, subscription and monetization facts, plus any exact-app product-wide no-ad policy and alternative funding model; preserve the full statement, and any dated exact-app current advertising priorities and constraints, and any official app end-of-service notice and effective date with its complete surrounding sentence. No personal data or inferred active SDKs.")
                             for r in source_rows(raw,article=True):
                                 seed=match_seed(r['url'],batch,article_key)
                                 if seed and len(r['_text'].strip())>=60 and len(read_pairs)<len(batch) and not any(q[1]['url']==seed['url'] for q in read_pairs):read_pairs.append((r,seed))
@@ -898,6 +898,33 @@ class Desk:
                             and host.removeprefix("www.").split(".")[0]==company_label)
                     first_party=(key in reviewed_commercial and bool(key)
                                  or any(host==site or host.endswith("."+site) for site in sites) or corporate_host)
+                    # An affirmative product-wide no-ad policy is a hold,
+                    # even if historical cases/SDK estimates indicate scale.
+                    from opportunity_reasoning import publisher_no_ads_policy
+                    policy_row=publisher_no_ads_policy(row,out.get("identity") or {}) if verified and not host_matches(host,PARTNER_HOSTS) else None
+                    if policy_row:
+                        out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],
+                            "kind":"Current publisher no-ad policy","scope":brand,
+                            "exact_app":True,"monetization":False,"acquisition":False,
+                            "first_party":True,"partner_case":False,"context_only":False,
+                            "read_mode":row["read_mode"],"no_ads_policy":True,"_text":row["_text"]})
+                        if len(out["evidence"])>=8:break
+                        continue
+                    # A dated first-party exact-app commercial objective is a
+                    # current timing signal even without a historical case study.
+                    # Use the exact same conservative semantic checks as ranking.
+                    from opportunity_reasoning import current_objectives, verified_publisher_host
+                    objective_first_party=(verified_publisher_host(row["url"],out.get("identity") or {}) and not host_matches(host,PARTNER_HOSTS))
+                    if verified and objective_first_party and exact_app and out.get("identity"):
+                        objective_row={"source":row["url"],"title":row["title"],"date":row["date"],
+                            "kind":"Current publisher monetization objective","scope":brand,
+                            "exact_app":True,"monetization":True,"acquisition":False,
+                            "first_party":True,"partner_case":False,"context_only":False,
+                            "read_mode":row["read_mode"],"_text":row["_text"]}
+                        if current_objectives(objective_row,out["identity"]):
+                            out["evidence"].append(objective_row)
+                            if len(out["evidence"])>=8:break
+                            continue
                     # Historical ad design from a verified publisher's own article.
                     # Require exact game and an explicit opt-in rewarded implementation;
                     # general explanations/forecasts cannot establish a live placement.
@@ -1003,7 +1030,7 @@ class Desk:
                     if verified:
                         kind=kind.replace("Potential monetization case","Historical monetization case").replace("Mixed: acquisition and monetization signals","Historical case: acquisition and monetization")
                     out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],"kind":kind,
-                        "scope":scope,"exact_app":app_exact or strong_short or (exact_app and liveops_signal),"verified_format_scope":verified_format_scope,"partner_case":host_matches(host,PARTNER_HOSTS),"monetization":yield_signal,"acquisition":acquisition,"liveops_signal":liveops_signal,"liveops_hint":liveops_hint,
+                        "scope":scope,"exact_app":app_exact or strong_short or (exact_app and liveops_signal),"verified_format_scope":verified_format_scope,"partner_case":host_matches(host,PARTNER_HOSTS),"first_party":bool(objective_first_party),"monetization":yield_signal,"acquisition":acquisition,"liveops_signal":liveops_signal,"liveops_hint":liveops_hint,
                         "read_mode":row.get("read_mode","search preview"),"context_only":verified and not (yield_signal or acquisition or liveops_signal),"_text":row["_text"]})
                     if len(out["evidence"])>=8:
                         break
@@ -1224,7 +1251,7 @@ class Desk:
                     allowed={article_key(u) for u in batch}
                     read=[]
                     try:
-                        response=client.fetch_articles(batch,f"Read original sources for {name}, exact app {app}, and verified parent {parent}. Retrieve exact advertising revenue and its comparison period, demand, fill, specific ad format, named bidder or mediation strategy, user experience/retention, ad-free or monetization product changes, and dated financial/partner results. For first-party ad design preserve the actual decision about rewarded versus other formats, explicit opt-in choices and player feedback even without numeric results. For official dated shutdown notices preserve the exact app headline and explicit end-of-service date label or full sentence. Separate app-level from group-level and historical evidence.")
+                        response=client.fetch_articles(batch,f"Read original sources for {name}, exact app {app}, and verified parent {parent}. Retrieve exact advertising revenue and its comparison period, demand, fill, specific ad format, named bidder or mediation strategy, user experience/retention, ad-free or monetization product changes, and dated financial/partner results. For first-party ad design preserve the actual decision about rewarded versus other formats, explicit opt-in choices and player feedback even without numeric results. For official dated shutdown notices preserve the exact app headline and explicit end-of-service date label or full sentence. Preserve exact dated publisher statements about current app-level monetization priorities, including constraints and objectives even without a case-study outcome. Separate app-level from group-level and historical evidence.")
                         read=[r for r in source_rows(response,article=True) if article_key(r["url"]) in allowed and len(r["_text"].strip())>=100]
                     except (RuntimeError,ValueError,TypeError):
                         out["errors"].append("Additional source read unavailable; keeping earlier evidence.")

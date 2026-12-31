@@ -1,5 +1,5 @@
 """Private, server-only Scout RPC authority. Never falls back to local scanning."""
-import contextlib,json,os,re,sqlite3,time,uuid
+import contextlib,json,os,re,socket,sqlite3,time,uuid
 from urllib.parse import urlsplit
 from urllib.request import Request,build_opener,HTTPRedirectHandler
 import gtm_scout_core as core
@@ -138,6 +138,33 @@ class SharedNet(core.Net):
             raise
         finally:self.permit_deadline=0
 
+def dns_preflight(c,now=None,resolver=None):
+    """Detect a likely host-wide resolver outage before charging HTTP attempts.
+
+    Check only up to two distinct, explicitly approved, currently due seller
+    hosts. A single unresolved or non-existent domain is a source-level issue,
+    not proof the entire worker lacks network access. Perform no HTTP calls,
+    do not weaken runtime public-IP/robots checks, and leave all due timestamps
+    and source snapshots untouched when the resolver is temporarily unavailable.
+    """
+    now=time.time() if now is None else now
+    resolver=socket.getaddrinfo if resolver is None else resolver
+    state=feed.get(c,"attempts",{})
+    due=[w for w in feed.watches(c) if w.get("approved") is True and now-state.get(feed.feed_id(w),{}).get("at",0)>=feed.DAY]
+    hosts=[]
+    for watch in due:
+        try:host=core.host(feed.public_url(watch["url"],"/sellers.json"))
+        except (KeyError,ValueError,TypeError):continue
+        if host not in hosts:hosts.append(host)
+        if len(hosts)==2:break
+    if len(hosts)<2:return None
+    for host in hosts:
+        try:resolver(host,443,type=socket.SOCK_STREAM);return None
+        except socket.gaierror as error:
+            if error.errno!=socket.EAI_AGAIN:return None
+        except OSError:return None
+    return {"checked":[],"errors":{"Network preflight":"Temporary DNS failures on two due approved hosts. No HTTP requests started; prior baselines and due times retained."},"deferred":[w["label"] for w in due],"aux":{}}
+
 def run(rpc):
     session=Session(rpc,"run")
     try:c=mirror(session.claim)
@@ -147,8 +174,13 @@ def run(rpc):
         except SharedUnavailable:pass
         raise
     try:
-        n=SharedNet(c,session)
-        result=feed.daily(c,net=n,max_checks=8)
+        result=dns_preflight(c)
+        if result is None:
+            n=SharedNet(c,session)
+            result=feed.daily(c,net=n,max_checks=8)
+        else:
+            result["coverage"]=feed.coverage(result)
+            feed.put(c,"last_run",{"at":feed.stamp(),"result":result});c.commit()
         source_coverage=result.get("coverage",feed.coverage(result))
         success=source_coverage["status"]=="verified" and not session.failure
         session.finish(c,"completed" if not session.failure and source_coverage["status"] in ("verified","no_due_sources") else "failed")

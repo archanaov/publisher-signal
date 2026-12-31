@@ -27,7 +27,9 @@ def match(card,identity):
     ident=store_id(identity)
     if not ident or not identity.get("app") or not identity.get("publisher") or identity.get("availability_unverified"):return False
     bundle=plain(card.get("bundle"))
-    if bundle:return bundle==ident or (ident.isdigit() and bundle==identity.get("bundle_id"))
+    from gtm_scout_feed import publisher_key
+    owner=publisher_key(card.get("company"))
+    if bundle:return (bundle==ident or (ident.isdigit() and bundle==identity.get("bundle_id"))) and (not owner or owner==publisher_key(identity.get("publisher")))
     return bool(norm(card.get("company")) and norm(card.get("company"))==norm(identity.get("publisher")))
 def audience(brief,card,dau=None,dau_confirmed=False,dau_date=None):
     identity=brief.get("identity") or {}
@@ -37,7 +39,7 @@ def audience(brief,card,dau=None,dau_confirmed=False,dau_date=None):
     ident=store_id(identity)
     ag=urlsplit(report.get("source") or "")
     provider_exact=bool(ident and ag.scheme=="https" and ag.hostname=="appgoblin.info" and unquote(ag.path).rstrip("/")=="/apps/"+ident)
-    if not provider_exact:summary={}
+    if not provider_exact or report.get("status") not in {"ok","partial"}:summary={}
     mau=(summary.get("metrics") or {}).get("Estimated monthly active users")
     mau=mau if type(mau) in (int,float) and 0<=mau<10**13 else None
     manual_date=isinstance(dau_date,date) and 0<=(date.today()-dau_date).days<=30
@@ -45,7 +47,9 @@ def audience(brief,card,dau=None,dau_confirmed=False,dau_date=None):
     revenue=(summary.get("metrics") or {}).get("Estimated monthly ad revenue (USD)")
     ad=bool(identity.get("ads_disclosed") or identity.get("website_ads_documented") or summary.get("ad_supported") is True
             or (type(revenue) in (int,float) and revenue>0))
+    rec=brief.get("recommendation") or {}
     if not exact:status="Hold · verify exact store identity and publisher match"
+    elif rec.get("hold_outreach"):status="Hold · publisher policy against advertising" if rec.get("hold_reason")=="publisher_policy_no_ads" else "Hold · verified publisher outreach exclusion"
     elif summary.get("market_status")=="REMOVED":status="Hold · listing reported removed"
     elif not ad:status="Hold · verify current ad-supported inventory"
     elif verified_dau is not None and verified_dau>5000:status="Qualified · publisher-confirmed DAU > 5,000"
@@ -101,6 +105,9 @@ def draft_plan(brief,card,qualification,name="",title="",email="",poc_verified=F
     result={"angle":angle,"reason":reason,"evidence_type":evidence_type,"sources":sources,
             "capability":plain(usp.get("key")),"capability_reason":plain(usp.get("why"),1000),
             "alternatives":alternatives,"draft_ready":False,"draft_reason":qualification["status"]}
+    if rec.get("hold_outreach"):
+        result["draft_reason"]="Hold · verified publisher outreach exclusion"
+        return result
     if not qualification["qualified"]:return result
     if not rec or rec.get("level")=="qualification" or usp.get("key")=="qualify":
         result["draft_reason"]="No sufficiently verified app-specific monetization opener."
