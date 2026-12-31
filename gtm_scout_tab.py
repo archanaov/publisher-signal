@@ -471,12 +471,13 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
     try:auto_records=auto_summary(c)["records"]
     except ValueError:auto_records={}
     def safe_prepared(x):
-        prepared=auto_matching(auto_records,x,publisher_key,resolved_bundle=candidate_bundle(c,x,publisher_key),related_signals=ranking_signals)
+        prepared=auto_matching(auto_records,x,publisher_key,resolved_bundle=candidate_bundle(c,x,publisher_key),related_signals=draft_signals)
         if prepared and feed.prospect_hold(c,x.get("company",""),prepared.get("bundle","")):
             return {"status":"hold","qualification":"Existing relationship / on hold","draft_reason":"Verify owner and timing; no outreach draft."}
         return prepared
     from scout_priority import evaluate
     ranking_signals=tuple(opportunities)
+    draft_signals=ranking_signals+tuple(x for x in archive if x.get("authorization_superseded_at"))
     def assessment(x):
         return evaluate(x,ranking_signals,bundle=candidate_bundle(c,x,publisher_key))
     def rank(x):
@@ -605,6 +606,7 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
         for x in archive[:30]:
             st.write(x["kind"]+" · "+(x.get("app") or x["company"]))
             st.caption(x.get("reason",""))
+            if x.get("authorization_superseded_at"):st.caption(x["authorization_superseded_reason"]+" This is not proof of terminated live demand.")
             if x.get("closed_observed"):st.caption("Absent from two comparable official job-board reads (as of "+x["closed_observed"][:10]+").")
             st.link_button("Source clue",x["source"])
     w=ext.get("watches") or feed.watches(c);states=ext.get("attempts") or feed.get(c,"attempts",{})

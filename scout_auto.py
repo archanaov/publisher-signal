@@ -225,6 +225,13 @@ def matching(records,x,publisher_key,*,resolved_bundle="",now=None,related_signa
                 if signal is not x:
                     if publisher_key(signal.get("company",""))!=pub:continue
                     if signal.get("bundle") and signal["bundle"]!=bundle:continue
+                    if signal.get("authorization_superseded_at"):
+                        try:
+                            retired=datetime.fromisoformat(signal["authorization_superseded_at"].replace("Z","+00:00"))
+                            if retired.tzinfo is None:retired=retired.replace(tzinfo=timezone.utc)
+                            if retired.timestamp()>row["at"]:return hold("earlier supply authorization no longer matches a comparable read")
+                        except (ValueError,TypeError,OverflowError,AttributeError):
+                            return hold("cannot verify when earlier supply authorization changed")
                     today=datetime.fromtimestamp(now,timezone.utc).date()
                     if not feed.actionable(signal) or not feed.fresh_signal(signal,today):continue
                     if signal.get("effective_month","")>today.isoformat()[:7]:continue

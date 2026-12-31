@@ -151,6 +151,31 @@ def make_card(kind,label,entity,source,observed,**kwargs):
           "app":"","bundle":"","role":"Ad monetization / programmatic","person":"","qualification":"Needs evidence",**kwargs}
     return card
 def cards(c):return get(c,"cards",[])
+AUTHORIZATION_KINDS={"New exact app-domain authorization","New publisher-domain authorization","New direct app-ads authorization"}
+
+def retire_authorizations(c,source,rows,observed,*,seller=False):
+    """A valid comparable read can supersede an earlier prospecting clue.
+    Preserve the historical event and never re-present a return as new.
+    Failed reads must never call this helper."""
+    old=cards(c);dirty=False
+    for x in old:
+        if x.get("kind") not in AUTHORIZATION_KINDS or x.get("authorization_superseded_at"):continue
+        key=x.get("event")
+        if not key or x.get("observed","")>=observed:continue
+        if seller:
+            if x.get("seller_source")!=source:continue
+            expected=urlsplit(x.get("source","")).hostname
+            if rows.get(key)==expected:continue
+            reason="Seller declaration no longer matches the original developer domain in a comparable read."
+        else:
+            if x.get("source")!=source:continue
+            value=rows.get(key)
+            if value and value[1]==x.get("relationship"):continue
+            reason="Account or relationship no longer matches the original app-ads.txt authorization in a comparable read."
+        x.update(authorization_superseded_at=observed,authorization_superseded_reason=reason)
+        dirty=True
+    if dirty:put(c,"cards",old)
+
 def append_cards(c,new):
     def identity(x):
         kind="job opening" if x["kind"] in {"Current relevant opening (first seen)","New relevant opening (first seen)"} else x["kind"]
@@ -323,6 +348,7 @@ def run_daily(c,net=None,clock=None,max_checks=8):
             fresh["pending_joins"]=dict(list(pending_joins.items())[-1000:])
             fresh["join_attempts"]={key:v for key,v in join_attempts.items() if key.split(":",1)[0] in fresh["pending_joins"]}
             with c:
+                if prior:retire_authorizations(c,w["url"],rows,stamp(now),seller=True)
                 put(c,"feed:"+key,fresh);put(c,"apps",app_rows);append_cards(c,events)
                 state[key]={"at":now,"status":"baseline" if not prior else "compared","count":count,"eligible":len(rows),"added":len(delta["added"]),"removed":len(delta["removed"]),"changed":len(delta["changed"]),"returning":len(delta["returning"]),"reported":len(events)}
                 put(c,"attempts",state)
@@ -335,7 +361,7 @@ def run_daily(c,net=None,clock=None,max_checks=8):
 def actionable(card):
     """The main feed is commercial-ad opportunities only, not a generic app feed."""
     kind=card.get("kind","")
-    if card.get("closed_observed"):return False
+    if card.get("closed_observed") or card.get("authorization_superseded_at"):return False
     if kind=="New exact app-domain authorization":
         return bool(card.get("bundle") and card.get("seller_source") and card.get("programmatic_evidence") and card.get("relationship") in {"DIRECT","RESELLER"})
     if kind=="New publisher-domain authorization":

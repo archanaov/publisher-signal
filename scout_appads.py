@@ -108,6 +108,7 @@ def read(c,net,host,now,feed,core):
         if total>MAX_STORED:raise ValueError("Direct app-ads history limit; prior baseline retained")
         changed=sum(k in previous and previous[k]!=row for k,row in current.items())
         with c:
+            if previous:feed.retire_authorizations(c,src,current,feed.stamp(now))
             count=emit(c,host,known[host],current,added,now,feed)
             snapshot.update(rows=current,seen=sorted(union),status="compared" if previous else "baseline",
                             observed=now,added=len(added),reported=count,relationship_changes=changed)

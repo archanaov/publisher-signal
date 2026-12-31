@@ -291,6 +291,21 @@ def partner_named_app_case(identity,title,body,ident=""):
                     re.search(r"\b"+re.escape(brand)+r"\b",clean(sentence)) and re.search(article_category,clean(sentence))
                     for sentence in re.split(r"(?<=[.!?])\s+|[\r\n]+",body)):
                     return True
+    # Descriptive utility category suffixes are not separate editions. Require
+    # the owner-titled case to explicitly identify the brand as the same
+    # utility in a sentence; reject sibling editions in title/body.
+    utility_parts=re.split(r"[-–—:]",identity.get("app",""),maxsplit=1)
+    if len(utility_parts)==2:
+        utility_brand,utility_kind=map(clean,utility_parts)
+        if (re.fullmatch(r"[a-z0-9]{7,}",utility_brand)
+                and re.fullmatch(r"calculator|unit converter|currency converter|alarm clock|weather forecast|document editor",utility_kind)
+                and not re.search(r"\b"+re.escape(utility_brand)+r"\s+(?:[0-9]+|ii|sequel|pro|lite|premium|remaster(?:ed)?)\b",heading+" "+content)):
+            for sentence in re.split(r"(?<=[.!?])\s+|[\r\n]+",body):
+                normalized=clean(sentence)
+                if (re.search(r"\b"+re.escape(utility_brand)+r"\b",normalized)
+                        and re.search(r"\b"+re.escape(utility_kind)+r"\b",normalized)
+                        and re.search(r"\b(?:app|application|program|tool)\b",normalized)):
+                    return True
     # Marketing promises attached to a distinctive single-word brand are not
     # editions. Accept only explicitly named, tested titles from owner-titled
     # articles, not arbitrary hyphenated/storefront suffixes.

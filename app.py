@@ -5,6 +5,7 @@ import streamlit as st
 from signal_engine import Desk
 from pitch import outreach_context_allowed
 from pitch import trend_snapshot
+from analyze_outreach import format_drafts, first_name
 from brief_cache import key as cache_key, get as cache_get, put as cache_put
 from source_catalog import catalog_matches
 
@@ -43,12 +44,14 @@ with analysis_tab:
         refresh=st.checkbox("Refresh existing result",value=False,help="Ignore the short-lived session cache.")
         focus=st.selectbox("Recipient focus (optional)",["Not specified","Ad monetization","Product / engineering","Business / partnerships"])
         with st.expander("Optional contact context"):
+            contact_name=st.text_input("Verified contact name (optional)",max_chars=80,help="Used only in this session’s draft greeting; no contact lookup, sending or shared storage.") if not PUBLIC_QA else ""
             context=st.text_input("One sentence you verified about the recipient",max_chars=220,
                                   help="Use relevant work or a recent public achievement. This field does not leave the app or get saved to the library.")
             context_url=st.text_input("Public source for that sentence",max_chars=400)
         submit=st.form_submit_button("Research")
     if submit:
         st.session_state.pop("brief",None)
+        st.session_state["_analysis_contact_name"]=first_name(contact_name) if not PUBLIC_QA else ""
         try:
             with st.spinner("Finding and reading matching public articles…"):
                 cache=st.session_state.setdefault("completed_briefs",{})
@@ -144,13 +147,15 @@ with analysis_tab:
                 st.link_button("Source you supplied for the contact context",r["contact_context_source"])
             if r.get("contact_context_missing_source"):
                 st.caption("The contact sentence was left out because a direct public source was missing or it referenced an internal research estimate.")
-            short=rec.get("linkedin_opener") or r["pitch"]
-            if r.get("contact_context_source"):
-                prefix=r["pitch"].split("\n\n",1)[0]
-                short=prefix+"\n\n"+short
-            st.text_area("LinkedIn opener (draft only)",short,height=120)
-            with st.expander("Longer outreach draft"):
-                st.text_area("Detailed draft",r["pitch"],height=180)
+            drafts=format_drafts(r,st.session_state.get("_analysis_contact_name", "") if not PUBLIC_QA else "")
+            if drafts:
+                st.text_area("LinkedIn opener (draft only)",drafts["linkedin"],height=120)
+                if len(drafts["linkedin"])>300:
+                    st.caption("Longer than 300 characters: suitable for a LinkedIn message, not a short connection note.")
+                with st.expander("Email draft (copy only)"):
+                    if not drafts["qualified_hypothesis"]:st.caption("Qualification draft only: confirm current inventory and eligibility before pitching.")
+                    st.text_area("Email subject",drafts["subject"],height=68)
+                    st.text_area("Detailed draft",drafts["email"],height=240)
         report=r.get("appgoblin")
         if report:
             st.link_button("AppGoblin app report",report["source"])

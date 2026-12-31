@@ -2,6 +2,11 @@
 import re
 
 PROPOSALS={
+    "Historical native yield and feature discovery": (
+        "Native yield with isolated measurement",
+        "If that Help Center inventory still runs, TapMind could test compatible brand, agency and programmatic demand without adding ads to the core task.",
+        "Keep notification cadence and traffic mix fixed; compare net revenue per eligible native request, Help Center visits, total revenue including IAP and retention; exclude ad-free users.",
+    ),
     "Historical mediation consolidation and ad quality": (
         "Low-overhead ad-quality protection",
         "If that setup still works for you, TapMind could test compatible brand, agency and programmatic demand on eligible existing placements without adding another mediation platform or increasing ad frequency.",
@@ -54,6 +59,20 @@ def action_candidates(case,app):
     rows=[]
     def add(angle,hook,why,priority=7):
         rows.append((angle,why+" The historical experiment does not establish the current stack or results.",hook+" "+PROPOSALS[angle][1]+" Open to a quick 15-minute call?",hook,priority))
+    # Combined product-discovery and native-format interventions cannot
+    # attribute the reported uplift to demand or format alone.  Keep visits
+    # and notification cadence fixed to isolate incremental demand.
+    complete_native=r"\b(?:tested|implemented|redesigned|rolled out|launched)\b[^.!?]{0,100}\bnative ads?\b"
+    notifications=r"\b(?:implemented|launched|introduced|sent|rolled out)\b[^.!?]{0,90}\bpush notifications\b"
+    measured=r"\bad revenue\b[^.!?]{0,60}\b(?:grew|increased|improved|quadrupled|doubled|rose)\b"
+    p=passage(complete_native,r"\bhelp cent(?:er|re)\b",r"\b(?:feature discovery|discover\w*|engagement)\b",r"\b(?:IAP|in[- ]app purchase)\b")
+    def completed(regex,ctx):
+        for m in re.finditer(regex,ctx,re.I):
+            prior=ctx[max(0,m.start()-90):m.start()].rsplit(".",1)[-1]
+            if not re.search(uncertain,prior+" "+m.group(),re.I):return True
+        return False
+    if p and completed(notifications,p) and completed(measured,p) and not re.search(r"\b(?:another|different|other|separate) app(?:'s)?\b",p,re.I):
+        add("Historical native yield and feature discovery",f"I read how {app} previously tested native ads in the Help Center alongside feature-discovery notifications.","The historical result combined changes to ad design and user engagement; demand uplift cannot be isolated from the reported total, so hold traffic and notification cadence fixed and protect the core task.",10)
     if p:=passage(r"\b(?:integrated|implemented|introduced|launched|deployed|tested|rolled out)\b[^.!?]{0,110}\bapp[- ]open ads?\b",r"\b(?:capp?ed|capping|limited|frequency cap|twice a day|two opens per day)\b",r"\b(?:retention|user experience|listener experience|negative reviews)\b"):
         cap="a two-per-day app-open cap" if re.search(r"\b(?:twice a day|two opens per day|two per day|2 per day|twice daily)\b",p,re.I) else "an app-open ad cap"
         add("Historical app-open frequency cap",f"I read how {app} earlier tested {cap}.","The completed experiment explicitly capped app-open ads and monitored user experience.")
