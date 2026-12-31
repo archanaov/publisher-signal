@@ -34,7 +34,21 @@ class DraftFreshness(unittest.TestCase):
         result=self.check(dict(self.card,observed="not a date"))
         self.assertEqual(result["status"],"hold")
         self.assertNotIn("body",result)
+    def test_related_publisher_or_same_app_event_invalidates_old_ready(self):
+        import gtm_scout_feed as feed
+        today=datetime.now(timezone.utc).date().isoformat()
+        new=feed.make_card("Recent official commercial news","Official news","Fixture LLC","https://fixture.example/news",stamp(self.now),publication_date=today,programmatic_evidence="https://fixture.example/news")
+        self.assertEqual(self.check(related_signals=[new])["status"],"hold")
+        self.assertEqual(self.check(related_signals=[dict(new,bundle=self.app)])["status"],"hold")
+        self.assertEqual(self.check(related_signals=[dict(new,bundle="com.other.app")]),self.row)
+        self.assertEqual(self.check(related_signals=[dict(new,company="Other Publisher")]),self.row)
+        self.assertEqual(self.check(related_signals=[dict(new,programmatic_evidence="")]),self.row)
+        self.assertEqual(self.check(related_signals=[dict(new,effective_month="2099-01")]),self.row)
     def test_stale_shared_draft_hidden_in_authenticated_dashboard(self):
+        self.check_dashboard_hold(False)
+    def test_related_new_signal_hides_old_draft_after_publisher_dedup(self):
+        self.check_dashboard_hold(True)
+    def check_dashboard_hold(self,related):
         import os,tempfile
         from unittest.mock import patch
         from hashlib import pbkdf2_hmac
@@ -46,10 +60,16 @@ class DraftFreshness(unittest.TestCase):
         from gtm_scout_tab import lead_id
         fixture=Fixture()
         x=card(1)
-        fixture.state["scout_state"]["cards"]=[x]
+        if related:
+            import gtm_scout_feed as feed
+            x["observed"]=stamp(self.now-30)
+            later=feed.make_card("Recent official commercial news","Official news",x["company"],"https://fixture.example/news",stamp(self.now),publication_date=datetime.now(timezone.utc).date().isoformat(),programmatic_evidence="https://fixture.example/news",event="new")
+            fixture.state["scout_state"]["cards"]=[x,later]
+        else:
+            fixture.state["scout_state"]["cards"]=[x]
         prepared=outcome(app_brief(x),x)
         self.assertEqual(prepared["status"],"ready")
-        prepared.update(publisher=publisher_key(x["company"]),bundle=x["bundle"],at=self.now-MAX_DRAFT_AGE-1)
+        prepared.update(publisher=publisher_key(x["company"]),bundle=x["bundle"],at=self.now-15 if related else self.now-MAX_DRAFT_AGE-1)
         fixture.state["scout_state"]["aux_attempts"]={STATE:{"version":1,"blocked_until":0,"records":{lead_id(x):prepared}}}
         rpc=shared.RPC("https://abcdefghijklmnopqrst.supabase.co","fixture-key",fixture.transport)
         salt=b"0"*16
@@ -63,5 +83,6 @@ class DraftFreshness(unittest.TestCase):
             self.assertFalse(at.exception)
             self.assertTrue(any("0 qualified, draft-ready" in a.value for a in at.caption))
             self.assertFalse(any(a.label=="Email draft" for a in at.text_area))
-            self.assertTrue(any("seven days old" in a.value for a in at.markdown))
+            self.assertTrue(any(("new evidence" if related else "seven days old") in a.value for a in at.markdown))
+            if related:self.assertTrue(any("Related evidence for listed publishers" in a.label for a in at.expander))
             self.assertTrue(any("refresh the exact app" in a.value for a in at.info))

@@ -542,6 +542,18 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
         result=_option("Hold: publisher policy against advertising",100,why,"",no_ads["source"],"qualification",extra=(base,))
         result.update(linkedin_opener="",hold_outreach=True,hold_reason="publisher_policy_no_ads",alternatives=[],selected_usp={"key":"qualify","score":0,"why":why,"line":""},usp_alternatives=[])
         return result
+    # Past exclusivity is a commercial eligibility question, never proof of
+    # present restrictions. An older publisher in the case is not assumed to
+    # have transferred its agreement to the current store operator.
+    constraint=next((r for r in evidence if r.get("supplier_constraint") and r.get("exact_app") and r.get("partner_case") and not r.get("context_only") and r.get("read_mode") in {"page text","article extract"}),None)
+    if constraint:
+        same=constraint["supplier_constraint"].get("current_listing_publisher_mentioned")
+        why="A historical exact-app case describes exclusive ad supply. "
+        why+=("The current listed publisher is mentioned in the historical passage. " if same else "The case passage does not establish an agreement with the current listed publisher. ")
+        why+="Current exclusivity, expiry and permission to add demand are unverified; confirm eligibility before outreach."
+        result=_option("Hold: confirm commercial eligibility",100,why,"",constraint["source"],"qualification",extra=(base,))
+        result.update(linkedin_opener="",hold_outreach=True,hold_reason="historical_supplier_restriction",alternatives=[],selected_usp={"key":"qualify","score":0,"why":why,"line":""},usp_alternatives=[],decision={"evidence_strength":"Historical exact-app commercial restriction","validation":"Confirm whether the current publisher may test other demand under its live agreements; then evaluate eligible placements."})
+        return result
     market_status=summaries.get("summary",{}).get("market_status")
     summary_present="summary" in summaries
     known_activity=any(type(metrics.get(k)) in (int,float) and metrics[k]>0 for k in

@@ -203,7 +203,7 @@ def execute(c,change,*,research=None,ready=None):
 # A draft is a dated research snapshot, not permanent qualification.
 MAX_DRAFT_AGE=7*DAY
 
-def matching(records,x,publisher_key,*,resolved_bundle="",now=None):
+def matching(records,x,publisher_key,*,resolved_bundle="",now=None,related_signals=()):
     pub=publisher_key(x.get("company",""))
     bundle=x.get("bundle") or resolved_bundle
     now=time.time() if now is None else now
@@ -218,12 +218,22 @@ def matching(records,x,publisher_key,*,resolved_bundle="",now=None):
         if row["status"]=="ready":
             if now-row["at"]>MAX_DRAFT_AGE:
                 return hold("prior research is over seven days old")
-            try:
-                observed=datetime.fromisoformat(x.get("observed","").replace("Z","+00:00"))
-                if observed.tzinfo is None:observed=observed.replace(tzinfo=timezone.utc)
-                if observed.timestamp()>row["at"]:
-                    return hold("new evidence appeared after the previous research")
-            except (ValueError,TypeError,OverflowError):
-                return hold("cannot verify when the current evidence was observed")
+            # A higher-ranked old card may hide a newer related event under
+            # the publisher deduplication UI. Never let that old card keep a
+            # ready draft visible merely because it was observed earlier.
+            for signal in (x,*related_signals):
+                if signal is not x:
+                    if publisher_key(signal.get("company",""))!=pub:continue
+                    if signal.get("bundle") and signal["bundle"]!=bundle:continue
+                    today=datetime.fromtimestamp(now,timezone.utc).date()
+                    if not feed.actionable(signal) or not feed.fresh_signal(signal,today):continue
+                    if signal.get("effective_month","")>today.isoformat()[:7]:continue
+                try:
+                    observed=datetime.fromisoformat(signal.get("observed","").replace("Z","+00:00"))
+                    if observed.tzinfo is None:observed=observed.replace(tzinfo=timezone.utc)
+                    if observed.timestamp()>row["at"]:
+                        return hold("new evidence appeared after the previous research")
+                except (ValueError,TypeError,OverflowError,AttributeError):
+                    return hold("cannot verify when the current evidence was observed")
         return row
     return None

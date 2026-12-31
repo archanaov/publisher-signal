@@ -221,3 +221,39 @@ def publisher_no_ads_policy(row, identity):
             continue
         return {"source":row.get("source") or row.get("url"),"policy":"Current publisher statement rejects advertising and describes a non-commercial model or explicit no-ad commitment."}
     return None
+
+
+def historical_supplier_constraint(identity, title, body):
+    """Exact-app trusted partner case, explicitly exclusive ad supply.
+
+    Limit association to one or two adjacent sentences. Do not infer current
+    exclusivity, contract expiry, or succession from an old case.
+    """
+    def norm(s):
+        return " ".join(re.findall(r"[a-z0-9]+",str(s or "").casefold()))
+    app=norm(identity.get("app"))
+    owner=norm(identity.get("publisher"))
+    if len(app)<8 or not owner:
+        return None
+    # A brand-only title is not enough. Refuse misleading variants.
+    sentences=re.split(r"(?<=[.!?])\s+|[\n\r]+",str(body or ""))
+    claim=r"\b(?:exclusive|sole|only)\s+(?:in[- ]app\s+)?(?:ad|advertising)\s+(?:supplier|provider|partner|network)\b"
+    actual=r"\b(?:worked|working|partnered|served|used|using|selected|chosen|chose|relied|signed|entered)\b"
+    negative=r"\b(?:not|never|no longer|non[- ]exclusive|plans?|planning|would|could|might|will|considering|proposed|potential)\b"
+    for i,s in enumerate(sentences):
+        if not re.search(claim,s,re.I) or not re.search(actual,s,re.I) or re.search(negative,s,re.I):
+            continue
+        near=" ".join(sentences[max(0,i-1):i+1])
+        text=norm(near)
+        if f" {app} " not in f" {text} " or re.search(r"\b"+re.escape(app)+r" (?:pro|lite|premium|[0-9]+|ii|sequel|remastered)\b",text):
+            continue
+        if re.search(r"\b(?:another|different|other|separate) (?:app|game|title)\b",near,re.I) or re.search(negative,near,re.I):
+            continue
+        # Require explicitly historical implementation, rather than a generic
+        # exclusivity statement, marketing tagline or opt-out ad policy.
+        if not re.search(r"\b(?:during development|previously|earlier|at launch|when (?:the|they|we)|worked|partnered|signed|selected|chose|used|was)\b",near,re.I):
+            continue
+        owner_short=re.sub(r" (?:ltd|limited|inc|llc|corp|corporation)$","",owner)
+        matches=len(owner_short)>=5 and f" {owner_short} " in f" {text} "
+        return {"current_listing_publisher_mentioned":bool(matches)}
+    return None

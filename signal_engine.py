@@ -6,6 +6,7 @@ from datetime import date
 from email.utils import parsedate_to_datetime
 import threading
 from pitch import ranked_suggest, clean, implemented_format_evidence
+from opportunity_reasoning import historical_supplier_constraint
 from appgoblin import signals
 from apple_lookup import lookup as apple_lookup, identity as apple_identity
 from website_research import store_links, merge_links, navigation, product_facts, match_seed, lifecycle_notice
@@ -535,6 +536,8 @@ def clean_store_title(title):
     return " - ".join(parts).strip()
 
 def store_signals(text):
+    from store_disclosure import before_unrelated, iap_in_primary
+    own_listing=before_unrelated(text)
     found=[]
     patterns=(
         (r"watch (?:an |a video )?ads?(?: video)? (?:to|for) (?:get |earn |unlock |receive )?(?:a |extra |more )?hints?", "watch an ad for a hint"),
@@ -542,7 +545,7 @@ def store_signals(text):
         (r"watch (?:an |a video )?ads?(?: video)? to (?:revive|continue the run)", "watch an ad to continue a run"),
     )
     for pattern, label in patterns:
-        if re.search(pattern,text,re.I):
+        if re.search(pattern,own_listing,re.I):
             found.append(label)
     size=re.search(r"(?:^|\n)\s*(?:App size|Download size|Size)\s*[: ]*\s*(\d+(?:\.\d+)?\s*(?:MB|GB))\b",text,re.I)
     review_part=re.split(r"(?:^|\n)\s*#{0,6}\s*(?:Ratings and reviews|User reviews|Ratings & Reviews)\s*(?:\n|$)",text,maxsplit=1,flags=re.I)
@@ -602,7 +605,7 @@ def store_signals(text):
         "health_tracking":bool(re.search(r"\b(?:health|fitness|wellness|pregnancy|period tracking|medical|nutrition|calorie)\b",main,re.I) and re.search(r"\b(?:tracker|tracking|log|monitor|record|daily)\w*\b",main,re.I)),
         "editorial_video":bool(re.search(r"\b(?:newsroom|journalism|editorial content|news articles?|news & magazines|celebrity news|breaking(?: [a-z]+){0,3} news)\b",main,re.I) and re.search(r"\b(?:videos?|video content)\b",main,re.I)),
     }
-    return {"iap_disclosed":bool(re.search(r"in[- ]app purchases",text,re.I)),
+    return {"iap_disclosed":iap_in_primary(text),
             "product_features":features,
             "placement_evidence":found,"listing_size":size.group(1) if size else None,
             "review_keywords":keywords}
@@ -630,17 +633,18 @@ def sponsorship_offer(body):
     return None
 
 def exact_listing(rows, ident):
+    from store_disclosure import store_badges
     for row in rows:
         u = urlsplit(row["url"])
         if (PACKAGE.fullmatch(ident) and u.netloc == "play.google.com" and u.path == "/store/apps/details"
                 and parse_qs(u.query).get("id") == [ident]):
             match = re.search(r"\[([^\]\n]{2,100})\]\(https://play\.google\.com/store/apps/(?:dev\?id=|developer\?id=)", row["_text"])
             if match:
-                return {"app":clean_store_title(row["title"]), "publisher":match.group(1), "source":row["url"], "ads_disclosed":bool(re.search(r"contains[\s*_\-]+ads",row["_text"],re.I)), "official_sites":official_sites(row["_text"]), "website_links":store_links(row["_text"],article_key), **store_signals(row["_text"])}
+                return {"app":clean_store_title(row["title"]), "publisher":match.group(1), "source":row["url"], "ads_disclosed":store_badges(row["_text"])["ads_disclosed"], "official_sites":official_sites(row["_text"]), "website_links":store_links(row["_text"],article_key), **store_signals(row["_text"])}
         if u.netloc == "apps.apple.com" and APP_ID.fullmatch(ident) and u.path.rstrip("/").endswith("/id"+ident):
             match = re.search(r"Developer\s*\n+\s*([^\n]{2,100})",row["_text"])
             if match:
-                return {"app":clean_store_title(row["title"]),"publisher":match.group(1),"source":row["url"],"ads_disclosed":bool(re.search(r"contains[\s*_\-]+ads",row["_text"],re.I)), "platform":"iOS", "store_id":ident, "official_sites":official_sites(row["_text"]), "website_links":store_links(row["_text"],article_key), **store_signals(row["_text"])}
+                return {"app":clean_store_title(row["title"]),"publisher":match.group(1),"source":row["url"],"ads_disclosed":store_badges(row["_text"])["ads_disclosed"], "platform":"iOS", "store_id":ident, "official_sites":official_sites(row["_text"]), "website_links":store_links(row["_text"],article_key), **store_signals(row["_text"])}
     for row in rows:
         u=urlsplit(row["url"])
         if u.netloc != "play.google.com" or u.path not in {"/store/apps/developer","/store/apps/dev"}:
@@ -1019,6 +1023,15 @@ class Desk:
                         if not exact_label and not (key and host_matches(urlsplit(key).hostname,PARTNER_HOSTS) and partner_named_app_case(out.get("identity") or {},row["title"],row["_text"],ident)):
                             continue
                     host=urlsplit(key).hostname if key else ""
+                    supplier_constraint=(historical_supplier_constraint(out.get("identity") or {},row["title"],row["_text"])
+                                         if host_matches(host,PARTNER_HOSTS) and key and (re.search(r"/(?:home/resources|resources|case-studies|success-stories|customer-stories)/[^/]+",urlsplit(key).path,re.I) or re.search(r"\bcase study\b",row["title"],re.I)) else None)
+                    if supplier_constraint:
+                        out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],
+                            "kind":"Historical ad supplier restriction; current contract unverified" if verified else "Commercial restriction lead","scope":(out["identity"] or {}).get("app",brand),
+                            "exact_app":True,"monetization":True,"acquisition":False,"partner_case":True,
+                            "context_only":not verified,"read_mode":row["read_mode"],"supplier_constraint":supplier_constraint if verified else None,"_text":row["_text"]})
+                        if len(out["evidence"])>=8:break
+                        continue
                     privacy_hosts={urlsplit(link.get("url","")).hostname or "" for link in (out.get("identity") or {}).get("website_links",[]) if link.get("role")=="privacy"}
                     company_label=re.sub(r"[^a-z0-9]","",company_alias.lower())
                     corporate_host=bool(len(company_label)>=6 and host in privacy_hosts

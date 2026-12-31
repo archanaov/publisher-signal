@@ -471,7 +471,7 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
     try:auto_records=auto_summary(c)["records"]
     except ValueError:auto_records={}
     def safe_prepared(x):
-        prepared=auto_matching(auto_records,x,publisher_key,resolved_bundle=candidate_bundle(c,x,publisher_key))
+        prepared=auto_matching(auto_records,x,publisher_key,resolved_bundle=candidate_bundle(c,x,publisher_key),related_signals=ranking_signals)
         if prepared and feed.prospect_hold(c,x.get("company",""),prepared.get("bundle","")):
             return {"status":"hold","qualification":"Existing relationship / on hold","draft_reason":"Verify owner and timing; no outreach draft."}
         return prepared
