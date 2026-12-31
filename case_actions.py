@@ -2,6 +2,11 @@
 import re
 
 PROPOSALS={
+    "Historical mediation consolidation and ad quality": (
+        "Low-overhead ad-quality protection",
+        "If that setup still works for you, TapMind could test compatible brand, agency and programmatic demand on eligible existing placements without adding another mediation platform or increasing ad frequency.",
+        "Confirm current mediation and commercial restrictions; compare net revenue per eligible request, ad quality, retention and operational workload at the same frequency.",
+    ),
     "Historical banner versus fullscreen yield": (
         "Non-disruptive banner yield",
         "If banners still perform well, TapMind could add brand, agency and programmatic demand to those placements before considering more fullscreen interruptions.",
@@ -63,6 +68,8 @@ def action_candidates(case,app):
             add("Historical optional feature unlock",f"I read how {app} earlier tested optional rewarded ads for {item}.","The case documents a feature-level opt-in value exchange, not a guessed placement.")
     if p:=passage(r"\b(?:implemented|introduced|adopted|switched|moved|tried|tested|integrated|turned to|decided to try|trying out)\b[^.!?]{0,140}\b(?:real[- ]time |in[- ]app )?bidding\b",r"\b(?:crashes?|crash rate|instability|stability|stable|SDKs?|operational hiccups)\b",r"\b(?:eCPMs?|ARPDAU|revenue|operational efficiency)\b"):
         add("Historical auction yield with stability protection",f"I read how {app} earlier tested bidding to improve yield while addressing stability and overhead.","The completed auction work addresses monetization and earlier performance constraints, not current crashes.")
+    if p:=passage(r"\b(?:tested|piloted|trialed|implemented|adopted|switched to|moved to)\b[^.!?]{0,120}\bmediation\b",r"\b(?:several|multiple|different) (?:mediation )?platforms\b",r"\b(?:complex workflows|operational workload|complicated workflows|inconsistent[^.!?]{0,50}user experiences)\b",r"\b(?:better ads? quality|improv\w* ads? quality)\b",r"\bretention\b"):
+        add("Historical mediation consolidation and ad quality",f"I read how {app} previously consolidated mediation to improve ad quality and retention.","Prior fragmentation harmed the experience; test compatible demand within the existing system rather than ask for another mediation platform.",9)
     if p:=passage(r"\b(?:A/B tests?|A/B tested|tested|testing|evaluated|experimented with)\b[^.!?]{0,130}\bbanner ads?\b",r"\bbanners?(?: ads?)?\b[^.!?]{0,110}\b(?:as much revenue as|comparable revenue to|matched|outperformed|earned more than)\b[^.!?]{0,55}\binterstitials?\b",r"\b(?:user experience|retention|organic downloads|reviews)\b"):
         add("Historical banner versus fullscreen yield",f"I read how {app} previously tested banners alongside interstitials.","The historical format comparison suggests testing existing non-fullscreen yield first, rather than increasing interruption frequency.",9)
     return rows

@@ -2,7 +2,7 @@
 import contextlib
 import fcntl
 import hashlib
-from datetime import datetime
+from datetime import datetime,timezone
 import json
 import os
 import re
@@ -392,13 +392,19 @@ def render_research(st,x,key,c=None):
                 if result is None:
                     result=Desk().research(target,recipient_focus=focus,deep=True,economical=True,reviewed_sources=book.find)
                     cache_put(cache,k,result)
-                st.session_state["scout_research_result"]=(key,result,target,focus)
+                st.session_state["scout_research_result"]=(key,result,target,focus,time.monotonic())
                 st.session_state["brief"]=result
         except ValueError as e:st.warning(str(e))
     record=st.session_state.get("scout_research_result")
     if not record or record[0]!=key:return
     if len(record)>2 and (record[2]!=target or record[3]!=focus):
         st.info("Research this lead again to apply the updated target or recipient focus.")
+        return
+    # A browser session can outlast the provider's freshness window. Do
+    # not keep actionable drafts on screen indefinitely after research.
+    from brief_cache import TTL
+    if len(record)<5 or time.monotonic()-record[4]>TTL:
+        st.info("Previous research has expired. Research this lead again before outreach.")
         return
     r=record[1]
     identity=r.get("identity") or {}
@@ -465,7 +471,7 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
     try:auto_records=auto_summary(c)["records"]
     except ValueError:auto_records={}
     def safe_prepared(x):
-        prepared=auto_matching(auto_records,x,publisher_key)
+        prepared=auto_matching(auto_records,x,publisher_key,resolved_bundle=candidate_bundle(c,x,publisher_key))
         if prepared and feed.prospect_hold(c,x.get("company",""),prepared.get("bundle","")):
             return {"status":"hold","qualification":"Existing relationship / on hold","draft_reason":"Verify owner and timing; no outreach draft."}
         return prepared
@@ -516,6 +522,7 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
             if prepared:
                 st.write("**Qualification:** "+prepared.get("qualification","Research attempt recorded; result not available."))
                 if prepared.get("app"):st.caption("App checked: "+prepared["app"])
+                if prepared.get("at"):st.caption("Research checked: "+datetime.fromtimestamp(prepared["at"],timezone.utc).date().isoformat()+" (UTC)")
                 if prepared.get("mau") is not None:st.caption(f"Estimated MAU: {prepared['mau']:,.0f} (internal model; not DAU)")
                 if prepared.get("angle"):
                     st.write("**Best opportunity:** "+prepared["angle"])

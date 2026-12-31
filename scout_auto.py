@@ -200,12 +200,30 @@ def execute(c,change,*,research=None,ready=None):
         if blocked:return {"finished":finished,"status":"Provider pause · no further automatic research today"}
     return {"finished":finished,"status":"Automatic shortlist checked within the rolling daily allowance"}
 
-def matching(records,x,publisher_key):
+# A draft is a dated research snapshot, not permanent qualification.
+MAX_DRAFT_AGE=7*DAY
+
+def matching(records,x,publisher_key,*,resolved_bundle="",now=None):
     pub=publisher_key(x.get("company",""))
-    bundle=x.get("bundle")
-    # New event of the same already researched publisher should not repeat
-    # provider calls. But don't display prior app draft under another bundle.
+    bundle=x.get("bundle") or resolved_bundle
+    now=time.time() if now is None else now
     for row in records.values():
-        if pub and row["publisher"]==pub and (not bundle or row["bundle"]==bundle):
-            return row
+        if not pub or row["publisher"]!=pub:continue
+        if bundle and row["bundle"]!=bundle:continue
+        def hold(reason):
+            return {"status":"hold","qualification":"Hold · "+reason,
+                    "draft_reason":"Use Research to refresh the exact app and audience. Automatic attempts stay deduplicated."}
+        if not exact_id(bundle):
+            return hold("select the exact app; earlier publisher research is not app qualification")
+        if row["status"]=="ready":
+            if now-row["at"]>MAX_DRAFT_AGE:
+                return hold("prior research is over seven days old")
+            try:
+                observed=datetime.fromisoformat(x.get("observed","").replace("Z","+00:00"))
+                if observed.tzinfo is None:observed=observed.replace(tzinfo=timezone.utc)
+                if observed.timestamp()>row["at"]:
+                    return hold("new evidence appeared after the previous research")
+            except (ValueError,TypeError,OverflowError):
+                return hold("cannot verify when the current evidence was observed")
+        return row
     return None

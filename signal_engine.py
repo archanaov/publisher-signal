@@ -290,6 +290,18 @@ def partner_named_app_case(identity,title,body,ident=""):
                     re.search(r"\b"+re.escape(brand)+r"\b",clean(sentence)) and re.search(article_category,clean(sentence))
                     for sentence in re.split(r"(?<=[.!?])\s+|[\r\n]+",body)):
                     return True
+    # Marketing promises attached to a distinctive single-word brand are not
+    # editions. Accept only explicitly named, tested titles from owner-titled
+    # articles, not arbitrary hyphenated/storefront suffixes.
+    split=re.split(r"[-–—]",identity.get("app",""),maxsplit=1)
+    if len(split)==2:
+        brand,tagline=map(clean,split)
+        if (re.fullmatch(r"[a-z0-9]{8,}",brand)
+                and re.fullmatch(r"(?:with )?(?:no (?:daily |weekly |time )?limits?|unlimited (?:play|puzzles|games|access))",tagline)
+                and not re.search(r"\b"+re.escape(brand)+r"\s+(?:[0-9]+|ii|sequel|pro|lite|premium|remaster(?:ed)?)\b",heading+" "+content)
+                and re.search(r"\b(?:tested|piloted|trialed|implemented|introduced|adopted|integrated)\b[^.!?]{0,100}\b(?:on|in|for) "+re.escape(brand)+r"\b",body.lower())
+                and re.search(r"\b"+re.escape(brand)+r" one of (?:their|its|the) (?:largest|leading|top|popular) titles\b|\b"+re.escape(brand)+r" (?:game|app|title)\b",content)):
+            return True
     parts=app.split()
     if parts[-1] in {"pro","lite","premium","2","ii","sequel"}:return False
     alias=re.split(r"\s+(?:with|for|featuring)\s+",app,1)[0]
@@ -304,6 +316,26 @@ def partner_named_app_case(identity,title,body,ident=""):
     # separately by the general matching lane.
     descriptors=[w for w in parts[len(alias.split())+1:] if len(w)>=4 and w not in {"free","mobile","android","online","game"}]
     return bool(descriptors and all(re.search(r"\b"+re.escape(w.rstrip("s"))+r"s?\b",content) for w in descriptors))
+
+
+def mediation_quality_outcome(body):
+    """A completed mediation switch with explicit ad-funded revenue and retention.
+    Reject generic ROI, planned migrations, and unspecified revenue sources.
+    """
+    t=re.sub(r"\s+"," ",body)
+    tests=r"\b(?:tested|piloted|trialed|adopted|implemented|switched to|moved to)\b[^.!?]{0,100}\bmediation\b"
+    for m in re.finditer(tests,t,re.I):
+        before=t[max(0,m.start()-80):m.start()].rsplit(".",1)[-1]
+        if re.search(r"\b(?:plans?|planning|would|could|might|will|not|never)\b",before,re.I):continue
+        context=t[max(0,m.start()-1200):m.end()+1100]
+        if (re.search(r"\bin[- ]app advertising\b[^.!?]{0,130}\b(?:primary monetization|majority|\d+%|total revenue)\b",context,re.I)
+                and re.search(r"\b(?:total revenue growth|revenue growth|(?:increased?|improved?)\b[^.!?]{0,45}\b(?:total )?revenue)\b",context,re.I)
+                and re.search(r"\b(?:several|multiple|different) (?:mediation )?platforms\b",context,re.I)
+                and re.search(r"\b(?:better ads? quality|improv\w* ad[s]? quality|inconsistent[^.!?]{0,55}user experiences)\b",context,re.I)
+                and re.search(r"\b(?:retention improved|improv\w*[^.!?]{0,45}retention|increase across[^.!?]{0,80}retention)\b",context,re.I)
+                and not re.search(r"\b(?:another app|different app|other title|separate app|other game)\b",context,re.I)):
+            return True
+    return False
 
 
 def hybrid_ad_revenue_outcome(body):
@@ -984,7 +1016,7 @@ class Desk:
                         body_words=norm(row["_text"])
                         exact_label=any(len(label)>=4 and f" {label} " in f" {body_words} "
                                         for label in {norm(full_name), alias, norm(lookup_name)} if label)
-                        if not exact_label:
+                        if not exact_label and not (key and host_matches(urlsplit(key).hostname,PARTNER_HOSTS) and partner_named_app_case(out.get("identity") or {},row["title"],row["_text"],ident)):
                             continue
                     host=urlsplit(key).hostname if key else ""
                     privacy_hosts={urlsplit(link.get("url","")).hostname or "" for link in (out.get("identity") or {}).get("website_links",[]) if link.get("role")=="privacy"}
@@ -1075,7 +1107,7 @@ class Desk:
                     if title_entity and (first_party or host_matches(host,PARTNER_HOSTS)) and re.search(r"\b(?:ad revenue|ad monetization|ad yield|eCPM|fill rates?|ad demand)\b",row["_text"],re.I):
                         case=True
                     official_resource=bool(host_matches(host,PARTNER_HOSTS) and key and re.search(r"/(?:home/resources|success-stories|case-studies|customer-stories)/[^/]+",urlsplit(key).path,re.I))
-                    if verified and official_resource and (compact_case or exact_app) and hybrid_ad_revenue_outcome(row["_text"]):
+                    if verified and official_resource and (compact_case or exact_app) and (hybrid_ad_revenue_outcome(row["_text"]) or mediation_quality_outcome(row["_text"])):
                         case=True
                     if official_resource and exact_app and re.search(r"\b(?:Ad Revenue|eCPM|ad monetization|banner ad placements?|interstitials?|ad mediation|rewarded ads?)\b",row["_text"],re.I) and re.search(r"\b(?:results|approach|solution|challenge|success story|case study)\b",row["_text"],re.I):
                         case=True
@@ -1106,7 +1138,7 @@ class Desk:
                                           r"banners?|native (?:ads?|video|formats?|MREC)|MREC|app[- ]open|in.app ads?|ad placements?|ad demand|fill rates?)\b",article_body,re.I))
                     if verified and title_entity and (first_party or host_matches(host,PARTNER_HOSTS)):
                         verified_format_scope=verified_format_case_scope(brand,name,row["title"],article_body)
-                        if verified_format_scope or (exact_app and implemented_format_evidence(article_body)) or ((compact_case or exact_app) and hybrid_ad_revenue_outcome(article_body)):
+                        if verified_format_scope or (exact_app and implemented_format_evidence(article_body)) or ((compact_case or exact_app) and (hybrid_ad_revenue_outcome(article_body) or mediation_quality_outcome(article_body))):
                             yield_signal=True
                     liveops_signal=bool(exact_app and liveops_hint and re.search(r"\b(?:paying|payers?)\b",row["_text"],re.I)
                         and re.search(r"\b(?:non[- ]paying|non[- ]payers?|free players)\b",row["_text"],re.I)

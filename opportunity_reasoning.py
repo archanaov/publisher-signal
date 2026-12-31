@@ -102,25 +102,72 @@ def strategy_family(angle):
     return "general"
 
 
+def opportunity_evidence(option):
+    """Distinguish verified experiment, model, and test hypothesis internally."""
+    if option.get("objective"):
+        return "Current stated objective"
+    if option.get("cached_historical_case"):
+        return "Previously read historical case; not re-read today"
+    if option.get("case_exact_app"):
+        return "Historical exact-app case"
+    if option.get("case_hook"):
+        return "Historical portfolio case; app scope to check"
+    if option.get("joint_hypothesis"):
+        return "Modeled trend plus independent review evidence"
+    if option.get("level") == "qualification":
+        return "Qualification needed"
+    return "Evidence-informed hypothesis"
+
+
+# The trade-off describes the *test*, not a diagnosis of the publisher.
+TRADEOFF_CHECK = {
+    "performance": "Confirm existing ad load time and show rate before changing integration.",
+    "floor": "Check whether floors are limiting fill before changing them.",
+    "purchase": "Confirm eligible free users and protect IAP or subscription conversion.",
+    "regional": "Confirm country-level eligible traffic and genuinely incremental bids.",
+    "placement": "Confirm the placement still runs and preserve frequency, reward and experience.",
+    "auction": "Confirm compatible mediation and compare net revenue per eligible request at unchanged ad frequency.",
+    "business": "Confirm the publisher-level development applies to this app and its eligible inventory.",
+    "general": "Confirm an active ad-supported placement before pitching a test.",
+}
+
+
 def compare_opportunities(options, selected):
-    """Keep one distinct alternative per strategy and explain why it lost.
-    Never count paraphrases or multiple mentions from one source as corroboration.
+    """Compare distinct testable levers and state what evidence would change the decision.
+
+    Heuristic rank is not a calibrated probability or a revenue estimate. Cases
+    may be historical, cached or portfolio-wide; no assumed present-day gap.
     """
-    seen={selected.get("objective",{}).get("family",strategy_family(selected["angle"]))}
+    selected_family=selected.get("objective",{}).get("family",strategy_family(selected["angle"]))
+    seen={selected_family}
     result=[]
+    chosen_evidence=opportunity_evidence(selected)
     for item in options:
         family=item.get("objective",{}).get("family",strategy_family(item["angle"]))
         if item["angle"]==selected["angle"] or family in seen:
             continue
         seen.add(family)
-        exact=bool(item.get("case_exact_app"))
-        reason=("Current exact-app stated objective was more timely than this alternative."
-                if selected.get("objective") and not item.get("objective") else
-                "Both objectives are current; prefer the more directly testable lever first."
-                if selected.get("objective") and item.get("objective") else
-                "Alternative has lower evidence relevance or less specific commercial fit; revisit if the selected test is not applicable.")
-        result.append({"angle":item["angle"],"family":family,"evidence":"Current stated objective" if item.get("objective") else "Historical exact-app case" if exact else "Evidence-informed hypothesis",
-            "source":item.get("source"),"reason":reason})
+        evidence=opportunity_evidence(item)
+        if item.get("level")=="qualification":
+            reason="This option first needs confirmation of eligible inventory."
+        elif selected.get("objective") and not item.get("objective"):
+            reason="The selected lever follows a current, dated app-specific priority; this alternative is not an equally current stated objective."
+        elif selected.get("objective") and item.get("objective"):
+            reason="Both are stated priorities. Start with the selected, more directly testable lever, then compare the other under the same conditions."
+        elif selected.get("case_exact_app") and not item.get("case_exact_app"):
+            reason="The selected lever has a documented test or action for this exact app; this alternative does not."
+        elif selected.get("joint_hypothesis") and not item.get("joint_hypothesis"):
+            reason="The selected test addresses two converging signals, rather than relying on this alternative alone. Neither establishes a current revenue gap."
+        elif evidence.startswith("Previously read") and not chosen_evidence.startswith("Previously read"):
+            reason="This alternative relies on an older read that was not refreshed; verify it before prioritizing."
+        elif item.get("case_exact_app") and selected.get("case_exact_app"):
+            reason="Both refer to documented historical app evidence; compare the chosen experiment first, without assuming either setup is still live."
+        elif selected.get("level")=="qualification":
+            reason="First establish the live advertising setup; the alternative is not yet actionable."
+        else:
+            reason="The selected hypothesis ranks higher for the available evidence and fit, not because its uplift is proven."
+        result.append({"angle":item["angle"],"family":family,"evidence":evidence,
+            "source":item.get("source"),"reason":reason+" "+TRADEOFF_CHECK.get(family, TRADEOFF_CHECK["general"])})
         if len(result)>=3: break
     return result
 
