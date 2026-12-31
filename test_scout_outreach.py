@@ -49,6 +49,25 @@ class Outreach(unittest.TestCase):
         self.assertEqual(p["recipient"],"")
         self.assertIn("Hi Team",p["body"])
         self.assertFalse(draft_plan(r,CARD,audience(brief(5000),CARD))["draft_ready"])
+    def test_ranker_metric_remains_relevant_to_business_and_engineering(self):
+        r=brief()
+        r["recommendation"]["angle"]="Historical reward segmentation"
+        r["recommendation"]["decision"]={"validation":"Compare total revenue per active user, paid conversion and opt-in completion. Run the comparison without adding ads to paid tiers."}
+        q=audience(r,CARD)
+        founder=draft_plan(r,CARD,q,"Jane","Founder","",True)
+        engineer=draft_plan(r,CARD,q,"Jane","CTO","",True)
+        for plan in (founder,engineer):
+            self.assertTrue(plan["draft_ready"])
+            self.assertIn("paid conversion and opt-in completion",plan["body"])
+            self.assertNotIn("advertiser categories and markets",plan["body"])
+        self.assertIn("load time and stability",engineer["body"])
+    def test_private_validation_not_exported(self):
+        r=brief()
+        r["recommendation"]["decision"]={"validation":"Compare AppGoblin estimated MAU and revenue."}
+        plan=draft_plan(r,CARD,audience(r,CARD),"Jane","CTO","",True)
+        self.assertTrue(plan["draft_ready"])
+        self.assertNotIn("AppGoblin",plan["body"])
+        self.assertIn("stability",plan["body"])
     def test_never_publish_modeled_assertions(self):
         r=brief();q=audience(r,CARD)
         r["recommendation"]["linkedin_opener"]="AppGoblin estimates declining fill."
@@ -64,6 +83,30 @@ class Outreach(unittest.TestCase):
         self.assertEqual(recipient_focus("Head of Partnerships"),"Business / partnerships")
 
 class ScoutInterface(unittest.TestCase):
+    def test_company_lead_research_uses_unique_verified_app(self):
+        from streamlit.testing.v1 import AppTest
+        from unittest.mock import patch
+        import os,tempfile
+        code="""
+import streamlit as st
+from gtm_scout_tab import render_research
+import gtm_scout_core as core
+import gtm_scout_feed as feed
+c=core.db(":memory:")
+feed.init(c)
+render_research(st,{"company":"Example Transit"},"company",c)
+c.close()
+"""
+        a={"company":"Example Transit","ad_evidence":"https://example.org/app-ads.txt","ad_evidence_at":__import__("gtm_scout_core").now()[:10]}
+        with tempfile.TemporaryDirectory() as temp,patch.dict(os.environ,{"PUBLISHER_SIGNAL_DB":temp+"/bookmarks.sqlite"}),patch("gtm_scout_feed.apps",return_value={"com.example.train":a}),patch("signal_engine.Desk.research",return_value=brief()) as research:
+            at=AppTest.from_string(code).run(timeout=30)
+            self.assertFalse(at.exception)
+            at.button(key="scout_research_company").click().run(timeout=30)
+            self.assertFalse(at.exception)
+            self.assertEqual(research.call_count,1)
+            self.assertEqual(at.text_input(key="scout_research_target_company").value,"com.example.train")
+            self.assertTrue(any(w.label=="Email draft (review and copy)" for w in at.text_area))
+
     def test_exact_lead_research_one_click_and_draft(self):
         from streamlit.testing.v1 import AppTest
         from unittest.mock import patch

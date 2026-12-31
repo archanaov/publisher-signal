@@ -198,7 +198,7 @@ def coverage(result):
     for v in result.get("aux",{}).values():
         if isinstance(v,dict):
             checked+=len(v.get("checked",[]));failed+=len(v.get("failed",[]));deferred+=len(v.get("deferred",[]))
-        elif v in ("baseline","compared","checked") or (isinstance(v,str) and v.startswith("checked:")):checked+=1
+        elif v in ("baseline","compared","checked","not modified") or (isinstance(v,str) and v.startswith("checked:")):checked+=1
         elif v=="not due" or (isinstance(v,str) and v.startswith("deferred")):deferred+=1
         else:failed+=1
     status="verified" if checked and not failed else "partial" if checked else "no_valid_reads" if failed else "no_due_sources"
@@ -385,6 +385,9 @@ def check_chart(c,net,country="in",clock=None):
         raise ValueError("Incomplete chart")
     updated=f["updated"]
     ranks={i:n for n,i in enumerate(ids,1)}
+    if old and updated==old["updated"]:
+        if ranks!=old["ranks"]:raise ValueError("Conflicting ranks for same chart revision")
+        return "not modified"
     # Lookup only top recent/rising app candidates, all from specific official IDs.
     candidates=[i for i in ids if old and updated!=old["updated"] and i in old["ranks"] and old["ranks"][i]-ranks[i]>=3]
     for a in lst:
@@ -481,7 +484,7 @@ def appointment(body,title,company):
     """Require a named role explicitly announced; title must also name the person."""
     role=r"(?:(?:Senior |Global |Regional )?(?:Head|Director|Manager|Vice President|VP|Lead|Chief)(?: of| for)? (?:Ad(?:vertising)? (?:Moneti[sz]ation|Operations|Sales|Technology|Tech)|Programmatic(?: Advertising| Sales)?|Moneti[sz]ation|AdTech)|Managing Director,? Advanced Advertising|(?:Senior )?Vice President(?: of)? Ad Tech)"
     person=r"[A-Z][a-zA-ZÀ-ÖØ-öø-ÿ’'\-]{1,39}(?:\s+[A-Z][a-zA-ZÀ-ÖØ-öø-ÿ’'\-]{1,39}){1,3}"
-    for pattern in (r"\b(?i:appointed|appoints|named|names|promoted|promotes|announced the appointment of)\s+(?P<name>"+person+r")\s+(?i:as |to(?: the role of)? )(?P<role>"+role+r")\b",
+    for pattern in (r"(?<!\w)(?i:"+re.escape(company)+r")\s+(?i:(?:has\s+)?(?:appointed|appoints|named|names|promoted|promotes|announced the appointment of))\s+(?P<name>"+person+r")\s+(?i:as |to(?: the role of)? )(?P<role>"+role+r")\b",
                     r"\b(?P<name>"+person+r")\s+(?i:joins|joined)\s+"+re.escape(company)+r"\s+(?i:as)\s+(?P<role>"+role+r")\b"):
         for m in re.finditer(pattern,body):
             name,designation=m["name"],m["role"]
@@ -541,7 +544,7 @@ def check_news(c,net,watch,clock=None):
     root=ET.fromstring(raw)
     items=root.findall("./channel/item") or root.findall("{http://www.w3.org/2005/Atom}entry")
     if not items:raise ValueError("No comparable news feed articles")
-    seen=set(get(c,key,[]));new_seen=seen.copy();events=[]
+    seen=set(get(c,key,[]));new_seen=seen.copy();events=[];reads=0;failures=0
     class Body(HTMLParser):
         def __init__(self):super().__init__();self.parts=[];self.skip=0
         def handle_starttag(self,tag,attrs):
@@ -563,10 +566,14 @@ def check_news(c,net,watch,clock=None):
             if not core.recent(day) or urlsplit(public_url(link)).hostname!=h or link in seen:continue
         except (ValueError,TypeError):continue
         if not re.search(r"\b(?:monetization|monetisation|ad revenue|advertising|programmatic|partnership|appointed|joins|launch(?:es|ed)?|funding|quarterly)\b",title,re.I):continue
-        if len(events)>=3:break
+        if reads>=3:break
+        reads+=1
         try:
             parser=Body();parser.feed(net.get(link));body=" ".join(parser.parts)
-        except (OSError,ValueError):continue
+        except (OSError,ValueError):
+            failures+=1
+            break  # same host; honor stop/cooldown, no more article attempts
+        new_seen.add(link)
         company=watch["company"]
         if len(company)<4 or not re.search(r"\b"+re.escape(company)+r"\b",body,re.I):continue
         if not re.search(r"\b(?:ad revenue|ad monetization|ad monetisation|programmatic|advertising revenue|ad demand|ad operations|advertising partnership|ad tech)\b",body,re.I):continue
@@ -582,10 +589,13 @@ def check_news(c,net,watch,clock=None):
             start=appointment_start(body,name,day)
             events.append(make_card("Official dated monetization appointment",company,company,link,stamp(t),event=day,role=designation,person=name,reason=f"Official announcement dated {day}; verify actual start and current role before contacting.",publication_date=day,effective_month=start))
         else:
+            if re.search(r"\b(?:appointed|appoints|promoted|promotes|joins|joined|appointment of)\b",title,re.I):continue
+            facts=re.split(r"(?<=[.!?])\s+|[\r\n]+",body)
+            if not any(re.search(r"\b"+re.escape(company)+r"\b",fct,re.I) and re.search(r"\b(?:ad revenue|ad monetization|ad monetisation|programmatic|advertising revenue|ad demand|ad operations|advertising partnership|ad tech)\b",fct,re.I) for fct in facts):continue
             events.append(make_card("Recent official commercial news",company,company,link,stamp(t),event=day,role=role,reason=f"{title[:160]} ({day}). Verify specific scope and current decision-maker; no inferred revenue or relationship.",publication_date=day,programmatic_evidence=link))
         new_seen.add(link)
     append_cards(c,events);put(c,key,sorted(new_seen)[-500:]);c.commit()
-    return "checked"
+    return "failed: no valid article reads" if reads and failures==reads else "failed: partial article coverage" if failures else "checked"
 
 def daily(c,clock=None,net=None,max_checks=8):
     """One resumable bounded command, independent of Streamlit sessions."""

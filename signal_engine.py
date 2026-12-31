@@ -273,6 +273,23 @@ def partner_named_app_case(identity,title,body,ident=""):
     if len(owner.replace(" ",""))<5 or f" {owner} " not in f" {heading} " or f" {owner} " not in f" {content} ":
         return False
     if len(app)<7:return False
+    # Storefront marketing titles can append a category after a colon. A
+    # trusted owner-titled case must explicitly name the branded title and
+    # describe the same category in the same sentence. No brand-only match.
+    split=identity.get("app","").split(":",1)
+    if len(split)==2:
+        brand,desc=map(clean,split)
+        variant=r"\b(?:pro|lite|premium|2|ii|sequel|remaster(?:ed)?)\b"
+        if (len(brand.replace(" ",""))>=7 and not re.search(variant,desc)
+                and not re.search(r"\b"+re.escape(brand)+r"\s+(?:2|ii|sequel|pro|lite|premium)\b",heading+" "+content)):
+            named=re.search(r"\b(?:their|its|the) (?:title|game|app) "+re.escape(brand)+r"\b",content)
+            # These terms are category aliases, not app- or publisher-specific exceptions.
+            category_pairs=((r"(?:car|vehicle) (?:driving|racing)(?: simulator)? game",r"\b(?:driving|racing) (?:simulator )?game\b"),)
+            for store_category,article_category in category_pairs:
+                if named and re.fullmatch(store_category,desc) and any(
+                    re.search(r"\b"+re.escape(brand)+r"\b",clean(sentence)) and re.search(article_category,clean(sentence))
+                    for sentence in re.split(r"(?<=[.!?])\s+|[\r\n]+",body)):
+                    return True
     parts=app.split()
     if parts[-1] in {"pro","lite","premium","2","ii","sequel"}:return False
     alias=re.split(r"\s+(?:with|for|featuring)\s+",app,1)[0]
@@ -1039,7 +1056,9 @@ class Desk:
                                 break
                             continue
                     compact_case=bool(verified and host_matches(host,PARTNER_HOSTS) and (exact_store_brand_case(out["identity"] or {},row["title"],row["_text"],ident) or partner_named_app_case(out["identity"] or {},row["title"],row["_text"],ident)))
-                    if not (exact_name or exact_app or exact_brand or compact_case):
+                    owner_named_preview=bool(not verified and host_matches(host,PARTNER_HOSTS)
+                        and partner_named_app_case(out["identity"] or {},row["title"],row["_text"],ident))
+                    if not (exact_name or exact_app or exact_brand or compact_case or owner_named_preview):
                         continue
                     if key and out["identity"]:
                         update=news_row(row,name,(out["identity"] or {}).get("app",name),sites,verified,support_links=(out["identity"] or {}).get("website_links",[]))
@@ -1048,7 +1067,7 @@ class Desk:
                             if len(out["evidence"])>=8:break
                             continue
                     case=bool(re.search(r"case stud(?:y|ies)|success stor(?:y|ies)|\/case[-_]?stud|\/case/",row["title"]+" "+row["url"],re.I))
-                    title_entity=f" {clean(lookup_name)} " in f" {clean(row['title'])} " or f" {clean(brand)} " in f" {clean(row['title'])} " or paired_alias or compact_case
+                    title_entity=f" {clean(lookup_name)} " in f" {clean(row['title'])} " or f" {clean(brand)} " in f" {clean(row['title'])} " or paired_alias or compact_case or owner_named_preview
                     title_outcome=bool(re.search(r"fill rates?|CPMs?|ad revenue|ad monetization|app[- ]open revenue|arpdau|ad earnings",row["title"],re.I))
                     owner_ad_case_title=bool(title_entity and host_matches(host,PARTNER_HOSTS) and re.search(r"\b(?:total|overall|combined) revenue\b",row["title"],re.I) and re.search(r"\b(?:rewarded|app[- ]open|interstitial|banner|native) (?:video )?ads?\b",row["title"],re.I))
                     rankings=bool(re.search(r"top grossing|top \d+|leaderboard|rankings",row["title"],re.I))
@@ -1060,7 +1079,7 @@ class Desk:
                         case=True
                     if official_resource and exact_app and re.search(r"\b(?:Ad Revenue|eCPM|ad monetization|banner ad placements?|interstitials?|ad mediation|rewarded ads?)\b",row["_text"],re.I) and re.search(r"\b(?:results|approach|solution|challenge|success story|case study)\b",row["_text"],re.I):
                         case=True
-                    case=case or owner_ad_case_title or (title_entity and liveops_hint and exact_app) or (title_entity and title_outcome and not rankings) or (
+                    case=case or owner_named_preview or owner_ad_case_title or (title_entity and liveops_hint and exact_app) or (title_entity and title_outcome and not rankings) or (
                         title_entity and host_matches(host,PARTNER_HOSTS) and bool(re.search(r"ad revenue|fill rates?|monetization|eCPM|ad earnings|advertising revenue|app[- ]open revenue|arpdau",row["_text"],re.I)))
                     if not case or rankings or u_is_index(row["url"],row["title"]):
                         funding=bool(re.search(r"\b(?:funding round|series [abc] funding|raises .{0,50} funding|raised .{0,50} funding|seed funding)\b",row["title"],re.I))

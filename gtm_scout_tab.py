@@ -361,7 +361,9 @@ def render_research(st,x,key,c=None):
     if st.session_state.get("scout_selected_research")!=key:return
     from scout_outreach import audience,draft_plan,recipient_focus
     from datetime import date
-    target=st.text_input("App ID or company (verify identity before outreach)",value=x.get("bundle") or x.get("company",""),max_chars=250,key="scout_research_target_"+key)
+    from scout_auto import candidate_bundle
+    inferred=candidate_bundle(c,x,publisher_key) if c is not None else x.get("bundle","")
+    target=st.text_input("App ID or company (verify identity before outreach)",value=inferred or x.get("company",""),max_chars=250,key="scout_research_target_"+key)
     if c is not None and (feed.prospect_hold(c,company=target,bundle=target,domain=target) or feed.prospect_hold(c,x.get("company",""),x.get("bundle",""))):
         st.info("Already contacted / on hold — verify owner and timing. No draft.")
         return
@@ -376,7 +378,7 @@ def render_research(st,x,key,c=None):
         st.caption("Contact details are optional, stay in this private session, and are not sent to research services. Drafts only.")
     focus=recipient_focus(poc_title if poc_verified else "")
     requested=st.button("Research this lead",key="scout_research_go_"+key)
-    if requested or (opened and bool(x.get("bundle")) and target==x.get("bundle")):
+    if requested or (opened and bool(inferred) and target==inferred):
         from signal_engine import Desk
         from brief_cache import key as cache_key,get as cache_get,put as cache_put
         from evidence_library import Bookmarks

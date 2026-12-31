@@ -73,9 +73,10 @@ def candidate_bundle(c,x,publisher_key):
     # A company signal can be applied automatically only to a unique
     # previously registered exact app of the same publisher. Multiple apps
     # are ambiguous; ask the operator which app instead.
+    import gtm_scout_core as core
     matches=[ident for ident,a in feed.apps(c).items()
              if exact_id(ident) and publisher_key(a.get("company",""))==owner
-             and a.get("ad_evidence")]
+             and a.get("ad_evidence") and core.recent(a.get("ad_evidence_at",""))]
     return matches[0] if len(matches)==1 else ""
 
 def candidate_sort(x):
@@ -106,6 +107,7 @@ def reserve(c,now=None):
         key=lead_id(x);pub=publisher_key(x.get("company",""))
         if not pub or pub in used_pub or key in rows or is_completed(c,x):continue
         if not feed.actionable(x) or not feed.fresh_signal(x):continue
+        if x.get("effective_month","")>core.now()[:7]:continue
         bundle=candidate_bundle(c,x,publisher_key)
         if not bundle or bundle in used_app or is_completed(c,dict(x,bundle=bundle)):continue
         rows[key]={"at":now,"status":"reserved","publisher":pub,"bundle":bundle}

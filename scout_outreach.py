@@ -62,9 +62,25 @@ def recipient_focus(title):
     if re.search(r"monetiz|ad.?ops|programmatic|yield|ad tech|advertising",title):return "Ad monetization"
     if re.search(r"founder|ceo|growth|partnership|business|commercial|revenue|sales|marketing",title):return "Business / partnerships"
     return "Ad monetization"
-def role_measure(title,angle):
+def role_measure(title,angle,decision=None):
     f=recipient_focus(title)
     angle=angle.lower()
+    # The ranker already chose a test and its commercial measure. Preserve
+    # that rather than introducing an unrelated generic market/format ask.
+    validation=plain((decision or {}).get("validation"),450)
+    candidate=re.split(r"\s+Run the comparison\b",validation,maxsplit=1)[0].rstrip(". ")
+    # Do not export private source labels, URL text, unverifiable estimates,
+    # or a qualification instruction from an incomplete decision.
+    if (candidate and len(candidate)<=270 and not PRIVATE.search(candidate)
+            and not re.search(r"https?://|@|\b(?:confirm|verify) current ad formats\b",candidate,re.I)
+            and re.match(r"^(?:(?:Compare|Measure|Track|Test|First confirm)\b|Confirm current mediation;)",candidate,re.I)):
+        phrase=candidate[0].lower()+candidate[1:]
+        if f=="Product / engineering":
+            tail="" if re.search(r"load time|latency|stability|crash|ANR",phrase,re.I) else ", with load time and stability as guardrails"
+            return "We could "+phrase+tail+"."
+        if f=="Business / partnerships":
+            return "We could start with a small test: "+phrase+"."
+        return "We could "+phrase+"."
     if re.search(r"purchase|membership|non.payer|subscription|paid ad|hybrid",angle):
         return "On a call, we can look at ad yield alongside purchase conversion or paid-plan retention."
     if f=="Product / engineering":
@@ -87,7 +103,9 @@ def draft_plan(brief,card,qualification,name="",title="",email="",poc_verified=F
     sources=list(dict.fromkeys(rec.get("sources") or ([rec["source"]] if rec.get("source") else [])))
     evidence=[x for x in brief.get("evidence",[]) if not x.get("context_only") and x.get("read_mode") in {"page text","article extract"}]
     selected_public=[x for x in evidence if (x.get("source") or x.get("url")) in sources]
-    if any(x.get("business_signal") in {"advertising_pressure","programmatic_pressure"} for x in selected_public):
+    if rec.get("objective") and (rec.get("decision") or {}).get("evidence_strength")=="Current dated exact-app objective":
+        evidence_type="Documented current app-specific advertising objective; actual unmet need still needs confirmation."
+    elif any(x.get("business_signal") in {"advertising_pressure","programmatic_pressure"} for x in selected_public):
         evidence_type="Documented advertising pressure in the issuer's report; app-level causes or current performance are not established."
     elif any(x.get("business_signal") for x in selected_public):
         evidence_type="Documented business priority or financial signal; app-level performance is not established."
@@ -134,7 +152,7 @@ def draft_plan(brief,card,qualification,name="",title="",email="",poc_verified=F
     email=plain(email,180) if poc_verified else ""
     email=email if EMAIL.fullmatch(email) else ""
     title=plain(title,120) if poc_verified else ""
-    measure=role_measure(title,angle)
+    measure=role_measure(title,angle,rec.get("decision"))
     body=strip_cta(opener)
     # Preserve the engine's best-fit capability in the longer draft where
     # the selected opener has not already mentioned TapMind.

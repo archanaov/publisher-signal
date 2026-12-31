@@ -148,6 +148,36 @@ class ScoutFeed(unittest.TestCase):
         n=Net({url:f"<rss><channel><item><title>New ad revenue partnership</title><link>{link}</link><pubDate>{date}</pubDate></item></channel></rss>",link:"<article>Example Publisher announces programmatic ad revenue expansion.</article>"})
         f.check_news(self.c,n,{"company":"Example Publisher","url":url,"approved":True},self.now)
         self.assertEqual(len(f.cards(self.c)),1);self.assertIn(link,n.calls)
+    def test_chart_same_revision_does_not_overwrite_baseline(self):
+        url="https://rss.marketingtools.apple.com/api/v2/in/apps/top-free/25/apps.json"
+        ids=[str(100000+i) for i in range(25)]
+        def response(values):
+            return json.dumps({"feed":{"country":"in","updated":"fixture","results":[{"id":i} for i in values]}})
+        n=Net({url:response(ids)})
+        self.assertEqual(f.check_chart(self.c,n,clock=self.now),"baseline")
+        old=f.get(self.c,"chart:in",{})
+        self.assertEqual(f.check_chart(self.c,n,clock=self.now+f.DAY),"not modified")
+        self.assertEqual(f.get(self.c,"chart:in",{}),old)
+        n.data[url]=response(ids[::-1])
+        with self.assertRaisesRegex(ValueError,"Conflicting ranks"):
+            f.check_chart(self.c,n,clock=self.now+2*f.DAY)
+        self.assertEqual(f.get(self.c,"chart:in",{}),old)
+    def test_news_does_not_assign_competitor_hire(self):
+        body="Example Publisher reported ad revenue. Another Group appointed Jane Smith as Head of Ad Monetization."
+        self.assertIsNone(f.appointment(body,"Another Group appoints Jane Smith","Example Publisher"))
+        self.assertEqual(f.appointment("Jane Smith joined Example Publisher as Head of Ad Monetization.","Jane Smith joins Example Publisher","Example Publisher"),("Jane Smith","Head of Ad Monetization"))
+    def test_news_bounds_attempts_and_reports_failure(self):
+        url="https://publisher.example.org/feed";date=core.now()[:10]+"T00:00:00Z"
+        links=[f"https://publisher.example.org/news/{i}" for i in range(15)]
+        raw="<rss><channel>"+"".join(f"<item><title>New ad revenue partnership {i}</title><link>{link}</link><pubDate>{date}</pubDate></item>" for i,link in enumerate(links))+"</channel></rss>"
+        n=Net({url:raw,**{link:"<article>Another company announces a sponsorship.</article>" for link in links}})
+        w={"company":"Example Publisher","url":url,"approved":True}
+        self.assertEqual(f.check_news(self.c,n,w,self.now),"checked")
+        self.assertEqual(len(n.calls),4)
+        self.assertEqual(f.cards(self.c),[])
+        n=Net({url:raw,**{link:OSError("429") for link in links}})
+        self.assertEqual(f.check_news(self.c,n,w,self.now+f.DAY),"failed: no valid article reads")
+        self.assertEqual(n.calls,[url,links[3]])
     def test_dated_name_only_explicit_appointment(self):
         self.assertEqual(f.appointment("Example Publisher appointed Jane Smith as Head of Ad Monetization.","Example Publisher appoints Jane Smith","Example Publisher"),("Jane Smith","Head of Ad Monetization"))
         self.assertIsNone(f.appointment("Jane Smith, Head of Ad Monetization at Example Publisher, discussed the trend.","Jane Smith on ad monetization","Example Publisher"))

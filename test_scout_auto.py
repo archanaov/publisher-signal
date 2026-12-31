@@ -90,6 +90,15 @@ class AutoTests(unittest.TestCase):
         with patch.dict(os.environ,{"SCOUT_AUTO_LIMIT":"1"}):
             self.assertEqual(auto.execute(self.c,self.change,research=self.research,ready=lambda:True)["finished"],1)
         self.assertIn("news:fixture",feed.get(self.c,"aux_attempts",{}))
+    def test_company_to_app_requires_one_recent_ad_evidence(self):
+        pub="Example Publisher";x={"company":pub};pk=tab.publisher_key
+        a={"company":pub,"ad_evidence":"https://example.org/app-ads.txt","ad_evidence_at":core.now()[:10]}
+        with patch.object(feed,"apps",return_value={"com.demo.first":a}):
+            self.assertEqual(auto.candidate_bundle(self.c,x,pk),"com.demo.first")
+        with patch.object(feed,"apps",return_value={"com.demo.first":a,"com.demo.second":a}):
+            self.assertEqual(auto.candidate_bundle(self.c,x,pk),"")
+        with patch.object(feed,"apps",return_value={"com.demo.first":dict(a,ad_evidence_at="2020-01-01")}):
+            self.assertEqual(auto.candidate_bundle(self.c,x,pk),"")
     def test_current_publisher_mismatch_holds(self):
         r=app_brief(self.cards[0]);r["identity"]["publisher"]="Another entity"
         result=auto.outcome(r,self.cards[0]);self.assertEqual(result["status"],"hold");self.assertNotIn("body",result)

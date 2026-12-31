@@ -25,6 +25,11 @@ class Ranking(unittest.TestCase):
     def test_upcoming_hire_not_current_owner(self):
         x=make_card("Official dated monetization appointment","Official news","Example Publisher","https://publisher.example/new",str(date.today()),person="Example Person",role="Head of Monetization",publication_date=str(date.today()),effective_month="2099-01")
         self.assertIn("confirm start date",evaluate(x,bundle="com.sample.app")["reason"])
+    def test_future_appointment_not_current_corroboration(self):
+        today=date.today()
+        x=card(2,"Observed chart rise")
+        hire=make_card("Official dated monetization appointment","Official news",x["company"],"https://publisher.example/new",str(today),person="Example Person",role="Head of Monetization",publication_date=str(today),effective_month=(today.replace(day=28)+timedelta(days=4)).isoformat()[:7])
+        self.assertEqual(evaluate(x,[hire],today=today),evaluate(x,today=today))
     def test_stale_or_unverified_not_corroboration(self):
         x=card(2,"Observed chart rise")
         y=card(2);y["source"]="https://another.example/app-ads.txt";y["publication_date"]=str(date.today()-timedelta(days=31))

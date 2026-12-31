@@ -44,6 +44,7 @@ def evaluate(x, signals=(), *, bundle="", today=None):
     for other in sorted(signals,key=lambda y:(age(y,today),-KINDS.get(y.get("kind"),("",0,""))[1])):
         if not own or feed.publisher_key(other.get("company"))!=own:continue
         if not feed.actionable(other) or not feed.fresh_signal(other,today):continue
+        if other.get("effective_month","")>today.isoformat()[:7]:continue
         ob=other.get("bundle","")
         if ob and (not exact or ob!=exact):continue
         f,_,why=KINDS.get(other.get("kind"),("unknown",0,"unclassified"))
