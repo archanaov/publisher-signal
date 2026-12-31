@@ -90,6 +90,7 @@ def product_ad_guard(identity):
         ("document_editing","without disrupting document editing"),
         ("driving_missions","outside active driving sessions"),
         ("vehicle_racing","outside active driving sessions"),
+        ("merge_puzzles","without interrupting puzzle progression"),
         ("competitive_matches","without interrupting competitive matches"),
         ("level_puzzles","without interrupting puzzle solving"),
         ("daily_games","without interrupting puzzles"),
@@ -497,7 +498,7 @@ def assessment(option, identity):
         objective="Compare net revenue per existing placement, fill and ad load latency."
     elif "video" in angle or "episod" in angle:
         objective="Compare eligible video ad yield and completion while holding ad frequency constant."
-    elif "purchase" in angle or "membership" in angle or "iap" in angle:
+    elif "purchase" in angle or "membership" in angle or "iap" in angle or "non-payers" in angle:
         objective="Compare total revenue per active user (ads and purchases), retention and purchase conversion."
     elif "regional" in angle or "market" in angle:
         objective="First confirm traffic by country; compare net yield and fill for one eligible market."
@@ -612,7 +613,7 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
                  "A read, exact-app case study describes player segments by paying status and personalized offers. These are IAP/LiveOps outcomes, not proof of an ad-revenue issue."+
                  (" AppGoblin also models recent install growth." if growth else ""),
                  f"I read about {app}'s earlier work on offers for paying and non-paying players. "+
-                 "I'd love to explore ad yield from non-payers without affecting your LiveOps offers. Open to a quick call?",case["source"],extra=(ag,base)))
+                 "I'd love to explore ad yield from non-payers without affecting your LiveOps offers. Open to a quick call?",case["source"],extra=(ag if growth else None,base)))
         if case.get("commercial_offer") or case.get("business_report") or case.get("news_lead") or case.get("liveops_signal") or case.get("product_doc"):
             continue
         specific=specific_case_hook(case,app)
@@ -1481,7 +1482,7 @@ def smart_linkedin(option,app,identity,usp):
     if option.get("case_hook") and f.get("financial_transactions") and "sensitive" not in line:
         line=line.rstrip(".")+" while protecting payments and sensitive account data."
     elif option.get("case_hook") and (f.get("health_tracking") or f.get("walking_rewards")) and "sensitive" not in line:
-        line=line.rstrip(".")+" without using sensitive health or activity data."
+        line=line.rstrip(".")+(" and" if "without " in line.lower() else "")+" without using sensitive health or activity data."
     elif option.get("case_hook") and f.get("weather_alerts") and "weather alerts" not in line:
         line=line.rstrip(".")+" while keeping urgent forecasts and weather alerts clear."
     elif angle=="Historical rewarded content unlock strategy" and identity.get("iap_disclosed"):

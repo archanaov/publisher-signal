@@ -28,6 +28,10 @@ class Policy(unittest.TestCase):
     def test_not_enough_to_have_no_ads(self):
         for txt in ("ClearTalk has no ads.", "ClearTalk is a nonprofit.", "ClearTalk Private Messenger has no advertising options described here. The developer is a nonprofit.", "ClearTalk has no ads for paid subscribers. It is a nonprofit."):
             self.assertIsNone(publisher_no_ads_policy(dict(self.row,_text=txt),self.i),txt)
+    def test_evergreen_policy_separated_by_markdown_and_blank_lines(self):
+        body="## No ads. No trackers.\n\nThere are no ads or trackers in ClearTalk. Enjoy your calls.\n\n## Free for everyone\n\nClearTalk is an independent nonprofit. Development is supported by donations."
+        self.assertIsNotNone(publisher_no_ads_policy(dict(self.row,_text=body),self.i))
+        self.assertIsNone(publisher_no_ads_policy(dict(self.row,_text=body.replace('in ClearTalk','in another app')),self.i))
     def test_explicit_policy_no_other_funding_needed(self):
         self.assertIsNotNone(publisher_no_ads_policy(dict(self.row,_text="ClearTalk will never show ads."),self.i))
     def test_untrusted_stale_and_preview(self):

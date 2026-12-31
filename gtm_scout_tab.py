@@ -359,7 +359,7 @@ def render_research(st,x,key,c=None):
     if opened:
         st.session_state["scout_selected_research"]=key
     if st.session_state.get("scout_selected_research")!=key:return
-    from scout_outreach import audience,draft_plan,recipient_focus
+    from scout_outreach import audience,draft_plan,recipient_focus,explicit_target,target_matches
     from datetime import date
     from scout_auto import candidate_bundle
     inferred=candidate_bundle(c,x,publisher_key) if c is not None else x.get("bundle","")
@@ -367,14 +367,23 @@ def render_research(st,x,key,c=None):
     if c is not None and (feed.prospect_hold(c,company=target,bundle=target,domain=target) or feed.prospect_hold(c,x.get("company",""),x.get("bundle",""))):
         st.info("Already contacted / on hold — verify owner and timing. No draft.")
         return
+    exact_target=explicit_target(target)
+    # Confirmation belongs to a specific entered app, not just the publisher
+    # lead. A sibling app must never inherit the prior app's manually entered
+    # DAU or date. Aliases for the same exact ID share the same widget key.
+    audience_key=key+"_"+hashlib.sha256(exact_target.encode()).hexdigest()[:20]
     with st.expander("Optional verified contact and publisher audience"):
         poc_name=st.text_input("Contact name",key="scout_poc_name_"+key,max_chars=80)
         poc_title=st.text_input("Contact role",key="scout_poc_title_"+key,max_chars=120)
         poc_email=st.text_input("Contact email (optional)",key="scout_poc_email_"+key,max_chars=180)
         poc_verified=st.checkbox("I verified this person's current role and contact details",key="scout_poc_verified_"+key)
-        dau=st.number_input("Exact app's publisher-confirmed DAU (leave at 0 if unknown)",min_value=0,max_value=999999999,value=0,step=1,key="scout_dau_"+key)
-        dau_date=st.date_input("Date of publisher DAU confirmation",value=date.today(),key="scout_dau_date_"+key)
-        dau_confirmed=st.checkbox("I have direct publisher confirmation for this exact app's DAU",key="scout_dau_confirmed_"+key)
+        dau=0;dau_date=None;dau_confirmed=False
+        if exact_target:
+            st.caption("Publisher DAU applies only to "+exact_target+". Changing apps resets this confirmation.")
+            dau=st.number_input("Exact app's publisher-confirmed DAU (leave at 0 if unknown)",min_value=0,max_value=999999999,value=0,step=1,key="scout_dau_"+audience_key)
+            dau_date=st.date_input("Date of publisher DAU confirmation",value=date.today(),key="scout_dau_date_"+audience_key)
+            dau_confirmed=st.checkbox("I have direct publisher confirmation for this exact app's DAU",key="scout_dau_confirmed_"+audience_key)
+        else:st.caption("Enter the exact app ID or official store link to supply publisher-confirmed DAU.")
         st.caption("Contact details are optional, stay in this private session, and are not sent to research services. Drafts only.")
     focus=recipient_focus(poc_title if poc_verified else "")
     requested=st.button("Research this lead",key="scout_research_go_"+key)
@@ -413,7 +422,10 @@ def render_research(st,x,key,c=None):
         if identity.get("source"):st.link_button("Store evidence",identity["source"])
     else:st.warning("Exact app identity not verified. Enter a store ID to check app-specific inventory and mediation.")
     for error in r.get("errors",[]):st.warning(error)
-    q=audience(r,x,int(dau),dau_confirmed,dau_date)
+    if exact_target and not target_matches(target,identity):
+        st.warning("Hold · research did not resolve the requested exact app. No audience qualification or draft.")
+        return
+    q=audience(r,x,int(dau),dau_confirmed and bool(exact_target),dau_date)
     st.write("**Audience qualification:** "+q["status"])
     if q["dau"] is not None:st.caption(f"Publisher-confirmed DAU: {q['dau']:,}")
     if q["mau"] is not None:st.caption(f"Estimated monthly active users: {q['mau']:,.0f} (internal estimate; not DAU)")

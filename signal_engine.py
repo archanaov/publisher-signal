@@ -1,6 +1,7 @@
 """Standalone Publisher Signal. Anonymous company-level evidence only."""
 import json
 import re
+from multi_case_scope import multi_scope
 import time
 from datetime import date
 from email.utils import parsedate_to_datetime
@@ -475,7 +476,7 @@ def partner_queries(app,publisher):
     app,company=research_aliases(app,publisher)
     # Separate partner hosts rather than an OR query with mixed business goals.
     return [f'"{app}" "{company}" ad monetization case study',
-            f'"{app}" rewarded ads ARPDAU site:unity.com',
+            f'("{app}" OR "{company}") (rewarded ads OR ARPDAU OR IAP) site:unity.com',
             f'"{app}" ad revenue mediation case study site:admob.google.com',
             f'"{company}" (ad monetization OR rewarded ads OR mediation OR ad revenue) case study portfolio',
             f'"{app}" (header bidding OR waterfall OR bidder pool) monetization partner case study']
@@ -496,7 +497,7 @@ def case_family_key(url,title=""):
 
 def select_article_urls(evidence, catalog):
     """Read at most one reviewed bookmark and then the strongest independent search leads."""
-    ordered = sorted(evidence, key=lambda row: (bool(row.get("lifecycle_lead")),row.get("kind")=="Publisher ad-design lead",not row.get("context_only"),
+    ordered = sorted(evidence, key=lambda row: (bool(row.get("lifecycle_lead")),row.get("kind") in {"Publisher no-ad policy lead","Publisher ad-design lead","Publisher monetization lead"},not row.get("context_only"),
                      row.get("partner_case",False) and row.get("monetization",False), row.get("monetization", False), row.get("exact_app", False), row.get("product_doc", False), row.get("liveops_hint",False), bool(row.get("date"))), reverse=True)
     # Reserve one of the three reads for the strongest issuer report, when available.
     reports=sorted((r for r in ordered if r.get("business_report")),
@@ -989,6 +990,13 @@ class Desk:
                     f'"{brand}" "ad monetisation" "{company_alias}"',
                     f'"{brand}" "ad monetization" "{company_alias}"']
                 initial_objective="Find original first-party ad monetization announcement and official game monetization partner case study. Search narrowly for rewarded advertising and revenue; exclude acquisition and IAP-only articles."
+            elif out["identity"] and not out["identity"].get("ads_disclosed") and sites:
+                # For apps without a positive ad disclosure, explicitly search
+                # first-party policy/funding statements at the same request cost.
+                initial_queries=[f'"{brand}" in app ad monetization',f'"{company_alias}" ad revenue case study',
+                    f'"{brand}" ("no ads" OR "no advertising" OR "never show ads") site:{sites[0]}',
+                    f'"{brand}" ad model membership pricing FAQ site:{sites[0]}',f'"{brand}" app "end of service" shutdown official']
+                initial_objective="Find original dated ad monetization cases or exact first-party product-wide no-ad policy and nonprofit/explicit funding model. Include official current membership and closure notices; no inference from absent ads."
             else:
                 initial_queries=None;initial_objective=None
             hits=discover(initial_objective or "Find individual public articles for this exact app or publisher from a publisher, ad-tech partner, or measurement company. Prefer monetization case studies about ad demand, ad revenue, yield, rewarded ads or documented formats. Separate acquisition and payback studies, and look for LiveOps monetization or payer-segment offer case studies (these describe purchase strategy, not ad yield); also look for the publisher’s recent product launches or membership changes involving the exact app, or an official dated end-of-service announcement that supersedes monetization opportunities.",
@@ -1031,6 +1039,39 @@ class Desk:
                             if len(out["evidence"])>=8:
                                 break
                             continue
+                    if key and host_matches(urlsplit(key).hostname,PARTNER_HOSTS) and out.get("identity"):
+                        scope_proof=[]
+                        scoped=multi_scope(out["identity"],row["title"],row["_text"],website_rows,ident,scope_proof)
+                        if scoped is not None:
+                            if verified or scoped:
+                                out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],
+                                    "kind":"Historical app-specific experiment (multi-app case)" if verified and scoped else "Multi-app case: verify app-level attribution or owner continuity",
+                                    "scope":out["identity"]["app"] if verified and scoped else name,"exact_app":bool(verified and scoped),"monetization":bool(scoped),"acquisition":False,
+                                    "partner_case":True,"context_only":not bool(verified and scoped),"read_mode":row["read_mode"],"_text":scoped if verified else row["_text"]})
+                            if verified and scoped and scope_proof and len(out["evidence"])<8 and scope_proof[0] not in known:
+                                out["evidence"].append({"source":scope_proof[0],"title":"Store-linked legal owner corroboration","date":None,"kind":"Ownership continuity corroboration only","scope":name,"exact_app":True,"monetization":False,"acquisition":False,"context_only":True,"read_mode":"page text"})
+                            if len(out["evidence"])>=8:break
+                            continue
+                    host=urlsplit(key).hostname if key else ""
+                    # An affirmative product-wide no-ad policy is a hold,
+                    # even if historical cases/SDK estimates indicate scale.
+                    from opportunity_reasoning import publisher_no_ads_policy
+                    policy_row=publisher_no_ads_policy(row,out.get("identity") or {}) if verified and not host_matches(host,PARTNER_HOSTS) else None
+                    if not verified and not host_matches(host,PARTNER_HOSTS):
+                        # A matching excerpt is only a candidate for the bounded
+                        # article-read slot. It cannot create a hold on its own.
+                        candidate=publisher_no_ads_policy(dict(row,read_mode="article extract"),out.get("identity") or {})
+                        if candidate:
+                            out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],"kind":"Publisher no-ad policy lead","scope":brand,"exact_app":True,"monetization":False,"acquisition":False,"context_only":True,"read_mode":row["read_mode"],"_text":row["_text"]})
+                            continue
+                    if policy_row:
+                        out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],
+                            "kind":"Current publisher no-ad policy","scope":brand,
+                            "exact_app":True,"monetization":False,"acquisition":False,
+                            "first_party":True,"partner_case":False,"context_only":False,
+                            "read_mode":row["read_mode"],"no_ads_policy":True,"_text":row["_text"]})
+                        if len(out["evidence"])>=8:break
+                        continue
                     if verified:
                         body_words=norm(row["_text"])
                         exact_label=any(len(label)>=4 and f" {label} " in f" {body_words} "
@@ -1053,18 +1094,6 @@ class Desk:
                             and host.removeprefix("www.").split(".")[0]==company_label)
                     first_party=(key in reviewed_commercial and bool(key)
                                  or any(host==site or host.endswith("."+site) for site in sites) or corporate_host)
-                    # An affirmative product-wide no-ad policy is a hold,
-                    # even if historical cases/SDK estimates indicate scale.
-                    from opportunity_reasoning import publisher_no_ads_policy
-                    policy_row=publisher_no_ads_policy(row,out.get("identity") or {}) if verified and not host_matches(host,PARTNER_HOSTS) else None
-                    if policy_row:
-                        out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],
-                            "kind":"Current publisher no-ad policy","scope":brand,
-                            "exact_app":True,"monetization":False,"acquisition":False,
-                            "first_party":True,"partner_case":False,"context_only":False,
-                            "read_mode":row["read_mode"],"no_ads_policy":True,"_text":row["_text"]})
-                        if len(out["evidence"])>=8:break
-                        continue
                     # A dated first-party exact-app commercial objective is a
                     # current timing signal even without a historical case study.
                     # Use the exact same conservative semantic checks as ranking.
@@ -1080,6 +1109,12 @@ class Desk:
                             out["evidence"].append(objective_row)
                             if len(out["evidence"])>=8:break
                             continue
+                    # A verified publisher-domain preview with an explicit ad monetization
+                    # headline deserves a bounded read even if the excerpt omits the
+                    # format. It remains context-only until the article proves scope.
+                    if (not verified and objective_first_party and exact_app and re.search(r"\b(?:ad moneti[sz]ation|advertising revenue|rewarded (?:videos?|ads?)|programmatic advertising|ad yield|ad-supported)\b",row["title"],re.I)):
+                        out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],"kind":"Publisher monetization lead","scope":brand,"exact_app":True,"monetization":True,"acquisition":False,"first_party":True,"context_only":True,"read_mode":row["read_mode"],"_text":row["_text"]})
+                        continue
                     # Historical ad design from a verified publisher's own article.
                     # Require exact game and an explicit opt-in rewarded implementation;
                     # general explanations/forecasts cannot establish a live placement.
@@ -1203,7 +1238,7 @@ class Desk:
                 collect(discover("Find original ad-tech vendor case studies for this exact app, especially its documented ad formats, ad monetization, app-open, native, rewarded placements, payer segmentation and ad yield. Prefer primary Google AdMob and Unity LevelPlay case libraries over acquisition or generic revenue articles. Also look for a case about the exact developer’s game portfolio even if the individual title is not mentioned; keep its scope at publisher level.",partner_queries(app,name)))
                 targeted=out["evidence"];out["evidence"]=[]
                 seen=set()
-                for item in sorted(targeted+prev,key=lambda x:(bool(x.get("lifecycle_lead")),bool(x.get("partner_case") and x.get("monetization")),bool(x.get("monetization")),bool(x.get("exact_app"))),reverse=True):
+                for item in sorted(targeted+prev,key=lambda x:(bool(x.get("lifecycle_lead")),x.get("kind") in {"Publisher no-ad policy lead","Publisher ad-design lead","Publisher monetization lead"},bool(x.get("partner_case") and x.get("monetization")),bool(x.get("monetization")),bool(x.get("exact_app"))),reverse=True):
                     if item["source"] not in seen:
                         out["evidence"].append(item);seen.add(item["source"])
                 out["evidence"]=out["evidence"][:8]

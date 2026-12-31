@@ -1,5 +1,6 @@
 import os
 from contextlib import nullcontext
+from math import ceil
 from urllib.parse import urlsplit
 import streamlit as st
 from signal_engine import Desk
@@ -106,6 +107,15 @@ with analysis_tab:
                 st.caption("AppGoblin matched the exact app ID; current store availability and publisher identity remain unverified. Confirm before outreach.")
         for err in r["errors"]:
             st.error(err)
+        if r.get("search_blocked_status"):
+            status=r["search_blocked_status"]
+            if status==429:
+                try:minutes=max(1,ceil(float(r.get("retry_after",0))/60))
+                except (TypeError,ValueError,OverflowError):minutes=None
+                wait=f" Allow at least {minutes} minutes before retrying broader research." if minutes else " Wait for the free service to recover before retrying."
+                st.warning("Partial research: the free search provider is rate limited."+wait+" Use the verified evidence below only; a missing case study is not proof that none exists.")
+            else:
+                st.warning("Partial research: the general search provider is unavailable. Do not interpret missing public reports as negative evidence, and do not repeatedly retry access errors.")
         if (r.get("recommendation") or {}).get("hold_outreach"):
             rec=r["recommendation"]
             st.warning(rec["angle"]+" — "+rec["why"])
@@ -160,7 +170,7 @@ with analysis_tab:
         if report:
             st.link_button("AppGoblin app report",report["source"])
             if report["status"]=="disabled":
-                st.caption("AppGoblin API is not connected. Its figures did not inform this opener.")
+                st.caption("AppGoblin is disabled in public QA. Its figures did not inform this opener; unlock the private workspace to use the configured connection." if PUBLIC_QA else "AppGoblin API is not connected or enabled. Its figures did not inform this opener.")
             elif report["status"]!="ok":
                 st.caption("AppGoblin did not return a complete report. " + "; ".join(report.get("errors",[])))
             summaries=report.get("summaries",{})
@@ -227,7 +237,9 @@ with analysis_tab:
                 for result in r.get("article_results",[]):
                     st.link_button(result["status"],result["url"])
         else:
-            st.caption("No relevant article was selected to read. The draft may use other labeled evidence.")
+            direct_verified=any(x.get("read_mode") in {"page text","article extract"} and not x.get("context_only") for x in r["evidence"])
+            if direct_verified:st.caption("Verified direct public evidence is shown below. No additional general-search article batch was needed or selected.")
+            else:st.caption("No relevant article was selected to read. The draft may use other labeled evidence.")
         for item in r["evidence"]:
             st.link_button(item["title"], item["source"])
             st.caption(f"{item['kind']} · {item['scope']} · {item.get('read_mode','search preview')} · published {item['date'] or 'date not confirmed'}")

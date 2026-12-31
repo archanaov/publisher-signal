@@ -2,9 +2,14 @@
 import re
 
 PROPOSALS={
+    "Historical short-dwell banner yield": (
+        "Lightweight fast-render demand",
+        "If those banner units are still eligible, TapMind could test compatible brand, agency and programmatic demand while protecting load time rather than adding interruptions.",
+        "Compare net revenue per eligible banner request, render/show rate within actual screen dwell time, app stability and task completion; preserve existing ad frequency.",
+    ),
     "Historical native yield and feature discovery": (
         "Native yield with isolated measurement",
-        "If that Help Center inventory still runs, TapMind could test compatible brand, agency and programmatic demand without adding ads to the core task.",
+        "If those Help Center ads still run, TapMind could test brand, agency and programmatic demand outside the core task.",
         "Keep notification cadence and traffic mix fixed; compare net revenue per eligible native request, Help Center visits, total revenue including IAP and retention; exclude ad-free users.",
     ),
     "Historical mediation consolidation and ad quality": (
@@ -59,6 +64,8 @@ def action_candidates(case,app):
     rows=[]
     def add(angle,hook,why,priority=7):
         rows.append((angle,why+" The historical experiment does not establish the current stack or results.",hook+" "+PROPOSALS[angle][1]+" Open to a quick 15-minute call?",hook,priority))
+    if p:=passage(r"\b(?:tested|experiment|compared|validate)\b",r"\bnative ads?\b",r"\bbanner ads?\b",r"\b(?:lock screen|short dwell|short sessions)\b",r"\b(?:faster load time|load time is crucial|render time)\b"):
+        add("Historical short-dwell banner yield",f"I read how {app} previously compared banners with native ads for a short-dwell screen.","The app-specific experiment identifies rendering speed as a likely reason for prior yield, so favor compatible demand and measure show rate and task performance.",10)
     # Combined product-discovery and native-format interventions cannot
     # attribute the reported uplift to demand or format alone.  Keep visits
     # and notification cadence fixed to isolate incremental demand.
@@ -72,7 +79,7 @@ def action_candidates(case,app):
             if not re.search(uncertain,prior+" "+m.group(),re.I):return True
         return False
     if p and completed(notifications,p) and completed(measured,p) and not re.search(r"\b(?:another|different|other|separate) app(?:'s)?\b",p,re.I):
-        add("Historical native yield and feature discovery",f"I read how {app} previously tested native ads in the Help Center alongside feature-discovery notifications.","The historical result combined changes to ad design and user engagement; demand uplift cannot be isolated from the reported total, so hold traffic and notification cadence fixed and protect the core task.",10)
+        add("Historical native yield and feature discovery",f"I read how {app} tested Help Center native ads alongside feature-discovery notifications.","The historical result combined changes to ad design and user engagement; demand uplift cannot be isolated from the reported total, so hold traffic and notification cadence fixed and protect the core task.",10)
     if p:=passage(r"\b(?:integrated|implemented|introduced|launched|deployed|tested|rolled out)\b[^.!?]{0,110}\bapp[- ]open ads?\b",r"\b(?:capp?ed|capping|limited|frequency cap|twice a day|two opens per day)\b",r"\b(?:retention|user experience|listener experience|negative reviews)\b"):
         cap="a two-per-day app-open cap" if re.search(r"\b(?:twice a day|two opens per day|two per day|2 per day|twice daily)\b",p,re.I) else "an app-open ad cap"
         add("Historical app-open frequency cap",f"I read how {app} earlier tested {cap}.","The completed experiment explicitly capped app-open ads and monitored user experience.")

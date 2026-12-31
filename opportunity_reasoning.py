@@ -206,7 +206,7 @@ def publisher_no_ads_policy(row, identity):
     body=row.get("_text","")
     # Stay local; the named app must occur in the no-ad statement itself or
     # neighboring sentence, and the alternative model in the same short passage.
-    sentences=re.split(r"(?<=[.!?])\s+|[\r\n]+",body)
+    sentences=[x.strip() for x in re.split(r"(?<=[.!?])\s+|[\r\n]+",body) if x.strip()]
     for n,sentence in enumerate(sentences):
         if not NO_ADS.search(sentence) or POLICY_EXCLUSIONS.search(sentence) or sentence.strip().endswith("?") or len(sentence)>350:
             continue

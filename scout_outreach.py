@@ -23,6 +23,21 @@ def store_id(identity):
         m=re.search(r"/id([0-9]{5,15})/?$",u.path)
         if m:return m.group(1)
     return ""
+def explicit_target(target):
+    """Canonical explicit store identity for manual research; never a company alias."""
+    from signal_engine import normalize,PACKAGE,APP_ID
+    try:ident=normalize(target)
+    except (ValueError,TypeError,AttributeError):return ""
+    return ident if PACKAGE.fullmatch(ident) or APP_ID.fullmatch(ident) or (ident.startswith("ios:") and PACKAGE.fullmatch(ident[4:])) else ""
+
+def target_matches(target,identity):
+    """Prevent a company-level card and contradictory returned app from qualifying."""
+    ident=store_id(identity)
+    explicit=explicit_target(target)
+    if not explicit:return False
+    if explicit.startswith("ios:"):return ident.isdigit() and explicit[4:]==identity.get("bundle_id")
+    return explicit==ident
+
 def match(card,identity):
     ident=store_id(identity)
     if not ident or not identity.get("app") or not identity.get("publisher") or identity.get("availability_unverified"):return False
