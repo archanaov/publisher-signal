@@ -76,3 +76,43 @@ class LiveSourceRegression(unittest.TestCase):
             result=Desk(lambda:Client()).research("com.radio.fmradio",deep=True)
         self.assertEqual(result["recommendation"]["angle"],"Historical app-open frequency cap")
         self.assertIn("two-per-day",result["recommendation"]["linkedin_opener"])
+
+    def test_owner_titled_hybrid_case_collector(self):
+        from signal_engine import Desk,partner_named_app_case,hybrid_ad_revenue_outcome
+        from unittest.mock import patch
+        source=FIXTURES[1][1]
+        listing="https://play.google.com/store/apps/details?id=com.baviux.voicechanger"
+        title="Baviux sees total revenue boost with rewarded ads"
+        body=("Baviux integrated rewarded ads alongside IAP. The team A/B tested rewarded ads "
+              "against purchases to unlock voice effects in Voice Changer app. Users could either buy "
+              "the bundle or view a rewarded ad for each effect. Rewarded ads grew total revenue by "
+              "25% alongside IAP. The team tracked user experience and earnings during the test.")
+        i={"app":"Voice changer with effects","publisher":"Baviux"}
+        self.assertTrue(partner_named_app_case(i,title,body,"com.baviux.voicechanger"))
+        self.assertTrue(hybrid_ad_revenue_outcome(body))
+        self.assertFalse(partner_named_app_case(dict(i,publisher="Unrelated Studio"),title,body))
+        self.assertFalse(partner_named_app_case(dict(i,app="Voice changer with effects Pro"),title,body))
+        self.assertFalse(partner_named_app_case(i,title,"Baviux tested a camera app and showed effects."))
+        self.assertFalse(hybrid_ad_revenue_outcome("We plan to launch rewarded ads; total revenue may grow. In-app purchases remain."))
+        def row(u,t,b):return {"url":u,"title":t,"excerpts":[b]}
+        class Client:
+            def search(self,objective,queries):
+                if "exact official Google Play" in objective:
+                    return {"results":[row(listing,"Voice changer with effects - Apps on Google Play","[Baviux](https://play.google.com/store/apps/developer?id=Baviux)\nContains ads\nIn-app purchases. Voice effects. [Website](https://baviux.com/)")]}
+                return {"results":[row(source,title,body)]}
+            def fetch_articles(self,urls,objective):
+                return {"results":[row(source,title,body)] if source in urls else []}
+        with patch("signal_engine.signals",return_value=None):
+            result=Desk(lambda:Client()).research("com.baviux.voicechanger",deep=True)
+        self.assertEqual(result["recommendation"]["angle"],"Historical optional feature unlock",str((result.get("identity"),result.get("evidence"),result.get("article_checks"))))
+        self.assertIn("voice effect",result["recommendation"]["linkedin_opener"])
+
+    def test_auction_result_with_vendor_verb(self):
+        row=FIXTURES[2]
+        body=("Ludo King had low revenue and its prior mediation had crashes. The team decided to try "
+              "out bidding from AdMob. Its overall revenue grew by 15%, ARPDAU by 30%, and CPM "
+              "by 35%. The company saw 99.94% stability with bidding and integrated fewer SDKs.")
+        i={"app":row[0],"publisher":"Example","ads_disclosed":True,"iap_disclosed":True,"source":"https://example.org/app"}
+        result=ranked_suggest(i,[dict(case(row),_text=body)])
+        self.assertEqual(result["angle"],"Historical auction yield with stability protection")
+        self.assertIn("crash rate",result["decision"]["validation"])

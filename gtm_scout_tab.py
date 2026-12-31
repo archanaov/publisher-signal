@@ -99,8 +99,11 @@ def validate_state(k,d):
         for x in d:feed.public_url(x["source"])
     if k.startswith("feed:"):
         if not isinstance(d.get("rows"),dict) or len(d["rows"])>feed.MAX_ROWS:raise ValueError("Invalid seller snapshot")
-        for key,domain in d["rows"].items():
-            if not re.fullmatch(r"[a-f0-9]{64}",key) or not feed.valid_domain(domain):raise ValueError("Invalid hash or domain")
+        for field,maximum in (("rows",feed.MAX_ROWS),("pending",feed.MAX_ROWS),("absent",feed.MAX_ABSENT_HISTORY),("pending_joins",1000)):
+            values=d.get(field,{})
+            if not isinstance(values,dict) or len(values)>maximum:raise ValueError("Invalid seller snapshot history")
+            for key,domain in values.items():
+                if not re.fullmatch(r"[a-f0-9]{64}",key) or not feed.valid_domain(domain):raise ValueError("Invalid hash or domain")
 
 def restore(c,blob):
     """Only restore into empty local store; no reset/overwrite of prior accounting."""
@@ -225,7 +228,7 @@ def lead_view(x):
         signal=f"Recruiting for {role}; no hire identified."
         pitch="Ask the existing monetization team whether they are expanding demand partnerships or improving fill and eCPMs."
         priority="Hiring · Find contact"
-    elif kind=="New exact app-domain authorization":
+    elif kind in {"New exact app-domain authorization","New publisher-domain authorization"}:
         signal=f"First observed developer-domain authorization linked to {x.get('label','a demand partner')}; actual start date, per-app integration and live demand not confirmed."
         pitch="Explore whether TapMind can add distinct demand to their existing programmatic setup."
         priority="New demand signal"
@@ -600,7 +603,7 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
     with st.expander("Competitor watchlist and data-source status"):
         for x in w:
             detail=states.get(feed.feed_id(x),{})
-            st.write({"competitor":x["label"],"ad system":x["system"] or "Review exact system domain","endpoint":x["url"],"status":detail.get("status","Not checked" if x["approved"] else x.get("status","Pending review")),"observed_count":detail.get("count"),"public_publishers":detail.get("eligible"),"added":detail.get("added"),"removed_twice":detail.get("removed"),"issue":detail.get("error",""),"documentation":x.get("documentation","")})
+            st.write({"competitor":x["label"],"ad system":x["system"] or "Review exact system domain","endpoint":x["url"],"status":detail.get("status","Not checked" if x["approved"] else x.get("status","Pending review")),"observed_count":detail.get("count"),"public_publishers":detail.get("eligible"),"added":detail.get("added"),"removed_twice":detail.get("removed"),"changed_domains":detail.get("changed"),"returning":detail.get("returning"),"issue":detail.get("error",""),"documentation":x.get("documentation","")})
         raw=st.text_area("Reviewed watchlist JSON (label, url, system, approved)",json.dumps(w,indent=2),key="scout_daily_watches")
         grant=st.checkbox("I verified any enabled endpoint's published authorization, exact ad-system domain and permitted public use.",key="scout_daily_watch_review")
         if st.button("Save reviewed watchlist",disabled=not grant,key="scout_daily_save"):

@@ -5,6 +5,7 @@ import gtm_scout_feed as feed
 
 # Authorizations are a clue about inventory supply, never proof of spend.
 KINDS = {
+    "New publisher-domain authorization": ("supply", 82, "new publisher supply declaration"),
     "New exact app-domain authorization": ("supply", 84, "new supply declaration"),
     "New direct app-ads authorization": ("supply", 82, "new supply declaration"),
     "Official dated monetization appointment": ("people", 83, "named monetization appointment"),

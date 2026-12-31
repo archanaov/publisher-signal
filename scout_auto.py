@@ -15,7 +15,7 @@ STATE="outreach_v1"
 MAX_DAILY=2
 MAX_RECORDS=1500
 DAY=86400
-PRIORITY={"New exact app-domain authorization":100,"New direct app-ads authorization":97,
+PRIORITY={"New exact app-domain authorization":100,"New publisher-domain authorization":97,"New direct app-ads authorization":97,
           "Official dated monetization appointment":95,
           "Recent official commercial news":90,
           "Observed chart rise":85,

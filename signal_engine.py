@@ -260,6 +260,59 @@ def case_matches_app_descriptor(app, title, body, ident=""):
     matched=tokens.intersection(text.split())
     return len(matched)>=2 and len(matched)/len(tokens)>=.66 and bool(re.search(r"\b(?:app|application|mobile game)\b",text))
 
+def partner_named_app_case(identity,title,body,ident=""):
+    """Resolve an explicitly named app within a trusted owner-titled case.
+    A title with only the publisher is not sufficient. The exact store
+    identifier, or a shortened named app and all material title descriptors,
+    must occur in the article. Keep sibling apps and generic portfolio cases out.
+    """
+    app=clean(identity.get("app",""))
+    _,company=research_aliases("",identity.get("publisher",""))
+    owner=clean(company)
+    heading=clean(title); content=clean(body)
+    if len(owner.replace(" ",""))<5 or f" {owner} " not in f" {heading} " or f" {owner} " not in f" {content} ":
+        return False
+    if len(app)<7:return False
+    parts=app.split()
+    if parts[-1] in {"pro","lite","premium","2","ii","sequel"}:return False
+    alias=re.split(r"\s+(?:with|for|featuring)\s+",app,1)[0]
+    if len(alias.split())<2 or len(alias)<8:alias=app
+    if re.search(r"\b"+re.escape(alias)+r"\s+(?:2|ii|sequel|pro|lite)\b",heading+" "+content):return False
+    if not re.search(r"\b"+re.escape(alias)+r"(?:\s+(?:android|ios|mobile))?\s+(?:app|application|game)\b",content):
+        return False
+    if ident and PACKAGE.fullmatch(ident) and re.search(r"(?<![\w.])"+re.escape(ident)+r"(?![\w.])",body):
+        return True
+    # Without a link, require the app's distinguishing descriptive suffix
+    # explicitly present, including plural variants; exact name is handled
+    # separately by the general matching lane.
+    descriptors=[w for w in parts[len(alias.split())+1:] if len(w)>=4 and w not in {"free","mobile","android","online","game"}]
+    return bool(descriptors and all(re.search(r"\b"+re.escape(w.rstrip("s"))+r"s?\b",content) for w in descriptors))
+
+
+def hybrid_ad_revenue_outcome(body):
+    """A completed advertising/IAP experiment may report total revenue, not
+    separate ad revenue. Require an explicit ad-linked measured result plus
+    purchase context; do not promote generic install or ROAS claims.
+    """
+    t=re.sub(r"\s+"," ",body)
+    purchase=r"\b(?:IAP|in[- ]app purchases?|purchase conversion)\b"
+    ads=r"\b(?:rewarded (?:video )?ads?|interstitial ads?|banner ads?|native ads?|app[- ]open ads?)\b"
+    measure=r"\b(?:total|overall|combined) revenue\b"
+    lift=r"\b(?:grew|increased?|boost(?:ed)?|lift(?:ed)?|improved?|generated|higher|growth)\b"
+    past=r"\b(?:integrated|implemented|introduced|provided|tested|ran|rolled out|experiment(?:ed)?)\b"
+    uncertain=r"\b(?:plans?|planning|will|would|could|might|expects?|aims?|not)\b"
+    for m in re.finditer(ads,t,re.I):
+        near=t[max(0,m.start()-140):m.end()+160]
+        if not re.search(measure,near,re.I) or not re.search(lift,near,re.I):continue
+        # Read enough of the measured result and comparison, but not the whole
+        # article; preserve the distinction from a forecast or a future goal.
+        before=t[max(0,m.start()-55):m.start()].rsplit(".",1)[-1]
+        if re.search(uncertain,before,re.I):continue
+        window=t[max(0,m.start()-1800):m.end()+850]
+        if re.search(purchase,window,re.I) and re.search(past,window,re.I):return True
+    return False
+
+
 def exact_store_brand_case(identity,title,body,ident=""):
     """Exact app-store link or compact co-branded spelling, with a named app.
     Only called for read, trusted partner articles. Avoid generic title-word
@@ -985,7 +1038,7 @@ class Desk:
                             if len(out["evidence"])>=8:
                                 break
                             continue
-                    compact_case=bool(verified and host_matches(host,PARTNER_HOSTS) and exact_store_brand_case(out["identity"] or {},row["title"],row["_text"],ident))
+                    compact_case=bool(verified and host_matches(host,PARTNER_HOSTS) and (exact_store_brand_case(out["identity"] or {},row["title"],row["_text"],ident) or partner_named_app_case(out["identity"] or {},row["title"],row["_text"],ident)))
                     if not (exact_name or exact_app or exact_brand or compact_case):
                         continue
                     if key and out["identity"]:
@@ -997,14 +1050,17 @@ class Desk:
                     case=bool(re.search(r"case stud(?:y|ies)|success stor(?:y|ies)|\/case[-_]?stud|\/case/",row["title"]+" "+row["url"],re.I))
                     title_entity=f" {clean(lookup_name)} " in f" {clean(row['title'])} " or f" {clean(brand)} " in f" {clean(row['title'])} " or paired_alias or compact_case
                     title_outcome=bool(re.search(r"fill rates?|CPMs?|ad revenue|ad monetization|app[- ]open revenue|arpdau|ad earnings",row["title"],re.I))
+                    owner_ad_case_title=bool(title_entity and host_matches(host,PARTNER_HOSTS) and re.search(r"\b(?:total|overall|combined) revenue\b",row["title"],re.I) and re.search(r"\b(?:rewarded|app[- ]open|interstitial|banner|native) (?:video )?ads?\b",row["title"],re.I))
                     rankings=bool(re.search(r"top grossing|top \d+|leaderboard|rankings",row["title"],re.I))
                     liveops_hint=bool(re.search(r"\b(?:liveops|live ops|monetization campaigns|player segments|segmented offers)\b",row["title"]+" "+row["_text"],re.I))
                     if title_entity and (first_party or host_matches(host,PARTNER_HOSTS)) and re.search(r"\b(?:ad revenue|ad monetization|ad yield|eCPM|fill rates?|ad demand)\b",row["_text"],re.I):
                         case=True
                     official_resource=bool(host_matches(host,PARTNER_HOSTS) and key and re.search(r"/(?:home/resources|success-stories|case-studies|customer-stories)/[^/]+",urlsplit(key).path,re.I))
+                    if verified and official_resource and (compact_case or exact_app) and hybrid_ad_revenue_outcome(row["_text"]):
+                        case=True
                     if official_resource and exact_app and re.search(r"\b(?:Ad Revenue|eCPM|ad monetization|banner ad placements?|interstitials?|ad mediation|rewarded ads?)\b",row["_text"],re.I) and re.search(r"\b(?:results|approach|solution|challenge|success story|case study)\b",row["_text"],re.I):
                         case=True
-                    case=case or (title_entity and liveops_hint and exact_app) or (title_entity and title_outcome and not rankings) or (
+                    case=case or owner_ad_case_title or (title_entity and liveops_hint and exact_app) or (title_entity and title_outcome and not rankings) or (
                         title_entity and host_matches(host,PARTNER_HOSTS) and bool(re.search(r"ad revenue|fill rates?|monetization|eCPM|ad earnings|advertising revenue|app[- ]open revenue|arpdau",row["_text"],re.I)))
                     if not case or rankings or u_is_index(row["url"],row["title"]):
                         funding=bool(re.search(r"\b(?:funding round|series [abc] funding|raises .{0,50} funding|raised .{0,50} funding|seed funding)\b",row["title"],re.I))
@@ -1031,7 +1087,7 @@ class Desk:
                                           r"banners?|native (?:ads?|video|formats?|MREC)|MREC|app[- ]open|in.app ads?|ad placements?|ad demand|fill rates?)\b",article_body,re.I))
                     if verified and title_entity and (first_party or host_matches(host,PARTNER_HOSTS)):
                         verified_format_scope=verified_format_case_scope(brand,name,row["title"],article_body)
-                        if verified_format_scope or (exact_app and implemented_format_evidence(article_body)):
+                        if verified_format_scope or (exact_app and implemented_format_evidence(article_body)) or ((compact_case or exact_app) and hybrid_ad_revenue_outcome(article_body)):
                             yield_signal=True
                     liveops_signal=bool(exact_app and liveops_hint and re.search(r"\b(?:paying|payers?)\b",row["_text"],re.I)
                         and re.search(r"\b(?:non[- ]paying|non[- ]payers?|free players)\b",row["_text"],re.I)
@@ -1052,7 +1108,8 @@ class Desk:
                         and not re.search(r"\b"+re.escape(alias)+r"\s+(?:2|ii|sequel)\b",body_words))
                         or co_branded_app_case(out["identity"] or {},row["title"],row["_text"])
                         or corroborated_short_app_case(out["identity"] or {},row["title"],row["_text"],ident)
-                        or exact_store_brand_case(out["identity"] or {},row["title"],row["_text"],ident)))
+                        or exact_store_brand_case(out["identity"] or {},row["title"],row["_text"],ident)
+                        or partner_named_app_case(out["identity"] or {},row["title"],row["_text"],ident)))
                     scope=brand if app_exact or strong_short or liveops_signal or (in_title and acquisition and not yield_signal) else lookup_name
                     if verified:
                         kind=kind.replace("Potential monetization case","Historical monetization case").replace("Mixed: acquisition and monetization signals","Historical case: acquisition and monetization")

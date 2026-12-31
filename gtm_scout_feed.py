@@ -118,21 +118,33 @@ def parse_sellers(body,system):
         if len(rows)>MAX_ROWS:raise ValueError("Feed exceeds bounded eligible row cap; no comparison")
     if not rows:raise ValueError("No comparable public publisher sellers; no comparison")
     return rows,len(seen),excluded
+MAX_ABSENT_HISTORY=3000
+
 def compare(previous,current,count,excluded=()):
-    if previous is None:return {"added":[],"removed":[],"changed":[],"pending":{}}
+    if previous is None:return {"added":[],"removed":[],"changed":[],"returning":[],"pending":{},"absent":{}}
     old=previous["rows"]
     if count<previous["count"]*.70 or len(current)<len(old)*.70:raise ValueError("Large unexpected contraction; preserve prior baseline")
     pending={k:d for k,d in previous.get("pending",{}).items() if k not in excluded}
-    added=[];removed=[];changed=[]
+    # Retain confirmed formerly public declarations only. A confidential or
+    # intermediary transition immediately discards its tombstone.
+    absent={k:d for k,d in previous.get("absent",{}).items() if k not in excluded}
+    added=[];removed=[];changed=[];returning=[]
     for key,d in current.items():
-        if key in pending:pending.pop(key)
+        if key in pending:
+            prior_domain=pending.pop(key)
+            if prior_domain!=d:changed.append((key,d))
+        elif key in absent:
+            prior_domain=absent.pop(key)
+            (returning if prior_domain==d else changed).append((key,d))
         elif key not in old:added.append((key,d))
         elif old[key]!=d:changed.append((key,d))
     for key,d in old.items():
         if key not in current and key not in excluded:pending[key]=d
     for key,d in previous.get("pending",{}).items():
-        if key not in current and key not in excluded:pending.pop(key,None);removed.append((key,d))
-    return dict(added=added,removed=removed,changed=changed,pending=pending)
+        if key not in current and key not in excluded:
+            pending.pop(key,None);removed.append((key,d));absent[key]=d
+    if len(absent)>MAX_ABSENT_HISTORY:raise ValueError("Former-public seller history exceeds cap; preserve prior baseline")
+    return dict(added=added,removed=removed,changed=changed,returning=returning,pending=pending,absent=absent)
 def make_card(kind,label,entity,source,observed,**kwargs):
     # Key includes actual source+event identity, not date for repeat sightings.
     card={"kind":kind,"label":label,"company":entity,"source":source,"observed":observed,
@@ -258,7 +270,7 @@ def run_daily(c,net=None,clock=None,max_checks=8):
             payload=n.get(w["url"],FEED_BYTES) if isinstance(n,core.Net) else n.get(w["url"])
             rows,count,excluded=parse_sellers(payload,w["system"])
             delta=compare(prior,rows,count,excluded)
-            fresh=dict(rows=rows,count=count,pending=delta["pending"],at=stamp(now))
+            fresh=dict(rows=rows,count=count,pending=delta["pending"],absent=delta["absent"],at=stamp(now))
             events=[]
             # New domain declarations are research leads; exact app joins are separate.
             for k,d in delta["added"][:100]:
@@ -267,6 +279,8 @@ def run_daily(c,net=None,clock=None,max_checks=8):
                 events.append(make_card("Seller domain changed",w["label"],d,w["url"],stamp(now),event=k+":"+d,reason="Public declaration changed; re-verify identity."))
             for k,d in delta["removed"][:100]:
                 events.append(make_card("Declaration absent twice",w["label"],d,w["url"],stamp(now),event=k,reason="Absent from two comparable valid reads; no evidence of partnership termination."))
+            for k,d in delta["returning"][:100]:
+                events.append(make_card("Previously seen declaration returned",w["label"],d,w["url"],stamp(now),event=k,reason="Previously public account is visible again; not a newly acquired publisher or proof of live partnership."))
             app_rows=apps(c)
             # Exact join only for registered store-linked domain with a new public ID.
             pending_joins=dict(prior.get("pending_joins",{})) if prior else {}
@@ -274,30 +288,43 @@ def run_daily(c,net=None,clock=None,max_checks=8):
             pending_joins={k:d for k,d in pending_joins.items() if rows.get(k)==d}
             changed=pending_joins.copy()
             join_attempts=dict(prior.get("join_attempts",{})) if prior else {}
-            for app_id,a in app_rows.items():
-                if prospect_hold(c,a["company"],app_id,a["domain"]):continue
-                matching={k for k,d in changed.items() if d==a["domain"] and join_attempts.get(k+":"+app_id,0)<3}
+            import scout_appads
+            groups=scout_appads.groups(c,__import__("gtm_scout_feed"))
+            for host, owners in groups.items():
+                # Evaluate every registered owner, including held ones, to
+                # avoid treating a shared developer domain as one publisher.
+                all_owners=[(i,a) for i,a in app_rows.items() if a.get("domain")==host]
+                names={publisher_key(a.get("company")) for _,a in all_owners}
+                if len(names)!=1 or "" in names or len(owners)!=len(all_owners):continue
+                unique=len(owners)==1
+                app_id,a=owners[0]
+                join_key=app_id if unique else "domain"
+                matching={k for k,d in changed.items() if d==host and join_attempts.get(k+":"+join_key,0)<3}
                 if not matching:continue
                 if c.execute("select count(*) from budget where t>?",(time.time()-DAY,)).fetchone()[0] >=core.GLOBAL_CAP-10:break
-                source="https://"+a["domain"]+"/app-ads.txt"
-                for k in matching:join_attempts[k+":"+app_id]=join_attempts.get(k+":"+app_id,0)+1
+                source="https://"+host+"/app-ads.txt"
+                for k in matching:join_attempts[k+":"+join_key]=join_attempts.get(k+":"+join_key,0)+1
                 try:
-                    import scout_appads
-                    canonical=scout_appads.read(c,n,a["domain"],now,__import__("gtm_scout_feed"),core)
+                    canonical=scout_appads.read(c,n,host,now,__import__("gtm_scout_feed"),core)
                     if canonical is None:continue
                     p={k:row[1] for k,row in canonical.items() if row[0]==w["system"]}
                 except Exception:continue
+                existing=cards(c)
                 for k in sorted(matching & p.keys()):
-                    join_attempts[k+":"+app_id]=3
-                    a["ad_evidence"]=source;a["ad_evidence_at"]=stamp(now)
-                    app_rows[app_id]=a
-                    events.append(make_card("New exact app-domain authorization",w["label"],a["company"],source,stamp(now),event=k,app=a["app"],bundle=app_id,store=a["store"],seller_source=w["url"],relationship=p[k],programmatic_evidence=source,scope="Developer-domain authorization only; app identity is store-linked, not proof of app-specific integration.",reason="First observed seller declaration and matching exact ad-system/ID in developer app-ads.txt. Actual onboarding date, live demand and placement are unconfirmed."))
+                    join_attempts[k+":"+join_key]=3
+                    # A direct-lane observation of this account/domain is
+                    # already one opportunity. Do not add a duplicate card.
+                    if any(x.get("source")==source and x.get("event")==k and x.get("kind") in {"New exact app-domain authorization","New publisher-domain authorization","New direct app-ads authorization"} for x in existing+events):continue
+                    for ident,owner in owners:
+                        owner["ad_evidence"]=source;owner["ad_evidence_at"]=stamp(now)
+                        app_rows[ident]=owner
+                    events.append(make_card("New exact app-domain authorization" if unique else "New publisher-domain authorization",w["label"],a["company"],source,stamp(now),event=k,app=a["app"] if unique else "",bundle=app_id if unique else "",store=a["store"] if unique else "",seller_source=w["url"],relationship=p[k],programmatic_evidence=source,scope="Developer-domain authorization only; "+("app identity is store-linked, not proof of app-specific integration." if unique else "multiple store-linked apps, so select the exact app before outreach."),reason="First observed seller declaration and matching exact ad-system/ID in developer app-ads.txt. Actual onboarding date, live demand and placement are unconfirmed."))
             # Keep bounded pending joins so newly tracked apps can be connected later.
             fresh["pending_joins"]=dict(list(pending_joins.items())[-1000:])
             fresh["join_attempts"]={key:v for key,v in join_attempts.items() if key.split(":",1)[0] in fresh["pending_joins"]}
             with c:
                 put(c,"feed:"+key,fresh);put(c,"apps",app_rows);append_cards(c,events)
-                state[key]={"at":now,"status":"baseline" if not prior else "compared","count":count,"eligible":len(rows),"added":len(delta["added"]),"removed":len(delta["removed"]),"changed":len(delta["changed"]),"reported":len(events)}
+                state[key]={"at":now,"status":"baseline" if not prior else "compared","count":count,"eligible":len(rows),"added":len(delta["added"]),"removed":len(delta["removed"]),"changed":len(delta["changed"]),"returning":len(delta["returning"]),"reported":len(events)}
                 put(c,"attempts",state)
             out["checked"].append(w["label"])
         except (ValueError,OSError,TimeoutError,ijson.JSONError,http.client.HTTPException) as e:
@@ -311,6 +338,8 @@ def actionable(card):
     if card.get("closed_observed"):return False
     if kind=="New exact app-domain authorization":
         return bool(card.get("bundle") and card.get("seller_source") and card.get("programmatic_evidence") and card.get("relationship") in {"DIRECT","RESELLER"})
+    if kind=="New publisher-domain authorization":
+        return bool(card.get("company") and card.get("seller_source") and card.get("programmatic_evidence")==card.get("source") and card.get("relationship") in {"DIRECT","RESELLER"} and card.get("scope") and not card.get("bundle"))
     if kind=="New direct app-ads authorization":
         return bool(card.get("company") and card.get("programmatic_evidence")==card.get("source")
                     and card.get("relationship") in {"DIRECT","RESELLER"} and card.get("scope"))

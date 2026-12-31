@@ -30,14 +30,14 @@ def action_candidates(case,app):
     t=re.sub(r"\s+"," ",str(case.get("_text","")).replace("–","-").replace("—","-")).strip()
     if not t:return []
     result=r"\b(?:ad revenue|total revenue|overall revenue|eCPMs?|ARPDAU|ARPU|yield|retention|completion rate|purchase conversion|IAP|stability|crash rate)\b"
-    done=r"\b(?:increased?|grew|improved|boosted|lifted|achieved|maintained|reduced|preserved|stability rate|steady retention|retention was steady)\b"
+    done=r"\b(?:increased?|grew|improved|boosted|lifted|achieved|maintained|reduced|preserved|growth|stability rate|steady retention|retention was steady)\b"
     uncertain=r"\b(?:plans?|planned|planning|will|would|could|might|may|considering|intends?|never|not)\b"
     unrelated=r"\b(?:another app|different app|other title|separate app|other game)\b"
     def passage(action,*guards):
         for hit in re.finditer(action,t,re.I):
             sentence=t[max(0,hit.start()-100):hit.start()].rsplit(".",1)[-1]
             if re.search(uncertain,sentence,re.I):continue
-            context=t[max(0,hit.start()-350):min(len(t),hit.end()+850)]
+            context=t[max(0,hit.start()-550):min(len(t),hit.end()+1100)]
             if re.search(unrelated,context,re.I):continue
             if all(re.search(g,context,re.I) for g in (*guards,result,done)):return context
         return ""
@@ -56,6 +56,6 @@ def action_candidates(case,app):
         if match:
             item=match.group(1).lower()
             add("Historical optional feature unlock",f"I read how {app} earlier tested optional rewarded ads for {item}.","The case documents a feature-level opt-in value exchange, not a guessed placement.")
-    if p:=passage(r"\b(?:implemented|introduced|adopted|switched|moved|tried|tested|integrated)\b[^.!?]{0,140}\b(?:real[- ]time |in[- ]app )?bidding\b",r"\b(?:crashes?|crash rate|instability|stability|stable|SDKs?|operational hiccups)\b",r"\b(?:eCPMs?|ARPDAU|revenue|operational efficiency)\b"):
+    if p:=passage(r"\b(?:implemented|introduced|adopted|switched|moved|tried|tested|integrated|turned to|decided to try|trying out)\b[^.!?]{0,140}\b(?:real[- ]time |in[- ]app )?bidding\b",r"\b(?:crashes?|crash rate|instability|stability|stable|SDKs?|operational hiccups)\b",r"\b(?:eCPMs?|ARPDAU|revenue|operational efficiency)\b"):
         add("Historical auction yield with stability protection",f"I read how {app} earlier tested bidding to improve yield while addressing stability and overhead.","The completed auction work addresses monetization and earlier performance constraints, not current crashes.")
     return rows

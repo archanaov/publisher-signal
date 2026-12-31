@@ -61,7 +61,9 @@ def company_key(value):
     return " ".join(re.findall(r"\w+",s))
 
 def emit(c,host,owners,rows,added,now,feed):
-    keys={company_key(a["company"]) for _,a in owners}
+    all_owners=[(i,a) for i,a in feed.apps(c).items() if a.get("domain")==host]
+    keys={company_key(a["company"]) for _,a in all_owners}
+    if len(all_owners)!=len(owners):return 0
     # Shared domain across distinct registered publishers is too ambiguous.
     if len(keys)!=1 or "" in keys:return 0
     first=owners[0][1];unique=len(owners)==1
@@ -70,7 +72,7 @@ def emit(c,host,owners,rows,added,now,feed):
     existing=feed.cards(c)
     # Re-additions and concurrent seller-lane evidence for the same exact
     # account/domain need not create another direct card.
-    old={x.get("event") for x in existing if x.get("source")==src and x.get("kind") in {"New exact app-domain authorization","New direct app-ads authorization"}}
+    old={x.get("event") for x in existing if x.get("source")==src and x.get("kind") in {"New exact app-domain authorization","New publisher-domain authorization","New direct app-ads authorization"}}
     cards=[]
     for k in sorted(added-old)[:25]:
         system,rel=rows[k]
