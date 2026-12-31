@@ -84,14 +84,14 @@ def check(c,net,watch,clock,feed,core):
             for app_url in dict.fromkeys(body.links):
                 if store_reads>=3:break
                 ident=store_key(app_url)
-                if not ident:continue
+                if not ident or feed.prospect_hold(c,(feed.apps(c).get(ident) or {}).get("company",""),ident,(feed.apps(c).get(ident) or {}).get("domain","")):continue
                 store_reads+=1
                 if ident.isdigit():
                     known=feed.apps(c).get(ident,{})
                     if not core.recent(known.get("ad_evidence_at","")):continue
                     i=exact_ios(net,ident,known)
                 else:i=exact_android(net,ident)
-                if not i:continue
+                if not i or feed.prospect_hold(c,i.get("publisher",""),ident):continue
                 if not re.search(r"(?<!\w)"+re.escape(i["app"])+r"(?!\w)",text,re.I):continue
                 try:feed.add_app(c,i,ident)
                 except ValueError:pass

@@ -185,6 +185,38 @@ def strategic_case_hooks(case, app, identity):
     return matches
 
 
+def concrete_reward_value(text):
+    """Extract a named opt-in benefit tied to a completed rewarded-ad design.
+    Treat the benefit as historical, not a currently live placement. Do not
+    attach an unrelated format or planned reward from another paragraph.
+    """
+    sentences=re.split(r"(?<=[.!?])\s+|[\n\r]+",text or "")
+    rewarded=r"\brewarded (?:video )?ad(?:s| units?| placements?)?\b"
+    past=r"\b(?:implemented|introduced|offered|added|launched|used|tried|rolled out|filled|enabled|allowed|let|gave)\b"
+    uncertain=r"\b(?:plans?|planning|planned|would|could|will|might|may|not|never|consider(?:ed|ing)|other apps?|another app|different game)\b"
+    choice=r"\b(?:in exchange|for watching|option to watch|choose|choice|opt[- ]in|reward(?:s|ed)?)\b"
+    values=(
+        (r"\b(?:try|test.drive) new cars?\b","the option to try new cars"),
+        (r"\bunlock (?:a |new |additional )?(?:chapters?|episodes?|levels?)\b",None),
+        (r"\b(?:a )?(?:free|extra) (?:life|lives)\b",None),
+        (r"\b(?:free |extra )?(?:coins|hints?|boosters?)\b",None),
+        (r"\bin[- ]game (?:currency|items?|boosters?)\b",None),
+    )
+    for i,sentence in enumerate(sentences):
+        if not re.search(rewarded,sentence,re.I) or len(sentence)>650 or re.search(uncertain,sentence,re.I):continue
+        preceding=sentences[i-1] if i else ""
+        if not re.search(past,sentence,re.I) and not (re.search(rewarded,preceding,re.I) and re.search(past,preceding,re.I) and not re.search(uncertain,preceding,re.I)):continue
+        passages=[sentence]
+        if i+1<len(sentences) and re.match(r"\s*(?:these|those|the) (?:rewarded )?ads?\b",sentences[i+1],re.I):
+            passages.append(sentences[i+1])
+        for passage in passages:
+            if re.search(uncertain,passage,re.I) or not re.search(choice,passage,re.I):continue
+            for pattern,label in values:
+                hit=re.search(pattern,passage,re.I)
+                if hit:return label or hit.group().lower()
+    return None
+
+
 def specific_case_hook(case, app):
     """Derive one historical, placement-specific opportunity from read evidence.
     No source title, search snippet or benchmark identity is enough.
@@ -194,6 +226,13 @@ def specific_case_hook(case, app):
         return None
     t=case.get("_text","")
     if not t:return None
+    # A named, actual opt-in benefit is stronger than generic natural breaks.
+    if case.get("exact_app") and (value:=concrete_reward_value(t)):
+        if value.startswith("unlock "):
+            hook=f"I read how {app} earlier let users {value} through rewarded ads."
+        else:
+            hook=f"I read how {app} earlier offered {value} through rewarded ads."
+        return "Historical reward value exchange","The read exact-app case ties opt-in ads to a concrete user benefit; today's placement and reward economics are unverified.",hook+" If those ads still run, I'd test incremental yield without changing the reward. Open to a quick 15-minute call?",hook
     # A documented natural break is more meaningful than just a format name.
     if case.get("exact_app"):
         for sentence in re.split(r"(?<=[.!?])\s+|[\n\r]+",t):
@@ -201,17 +240,6 @@ def specific_case_hook(case, app):
                 hook=f"I read about {app}'s earlier rewarded ads at natural breaks in gameplay."
                 why="The read exact-app case describes actual implementation at natural gameplay breaks. Current placements and results are not verified."
                 return "Historical rewarded natural-break strategy",why,hook+" Could additional demand improve yield from those opt-in opportunities without adding interruptions, if still active? Open to a quick 15-minute call?",hook
-    if case.get("exact_app"):
-        reward_pattern=r"\b(?:free (?:life|lives)|extra (?:life|lives)|in[- ]game (?:currenc(?:y|ies)|items?|boosters?)|(?:free |extra )?coins|(?:extra |free )?hints?|(?:free |new )?cars?)\b"
-        for match in re.finditer(r"\b(?:implemented|introduced|offered|added|launched|used|tried|rolled out)\b[^.!?]{0,100}\brewarded (?:video )?ads?\b",t,re.I):
-            prior=t[max(0,match.start()-80):match.start()].rsplit(".",1)[-1]
-            if re.search(r"\b(?:plans?|could|would|will|not|never|considered)\b",prior,re.I):continue
-            passage=t[match.start():match.end()+220]
-            reward=re.search(reward_pattern,passage,re.I)
-            if reward and re.search(r"\b(?:in exchange|for watching|reward|offering|choose|choice|opt[- ]in)\b",passage,re.I):
-                value=reward.group().lower()
-                hook=f"I read how {app} earlier offered {value} through rewarded ads."
-                return "Historical reward value exchange","The read exact-app case describes an implemented rewarded-ad value exchange. The current reward, format and conversion are unverified.",hook+" If those rewards still run, could more advertiser demand improve the yield without changing the reward or purchase experience? Open to a quick 15-minute call?",hook
     # A publisher-scoped case may inform a portfolio discussion only when
     # the collector independently established that the source names this
     # publisher/brand and states a completed ad format strategy. Never map it
@@ -342,8 +370,13 @@ def specific_case_hook(case, app):
                 hook=f"I saw the earlier case on {subject} testing floor prices on banner ads."
             elif angle=="Historical bidder diversification":
                 hook=f"I read how {subject} earlier broadened bidder competition through header bidding."
+            elif angle=="Historical mediation network diversification" and re.search(r"\b(?:without (?:adding|introducing|showing) (?:more |extra |new )?(?:ads?|ad placements?|placements?|formats?)|existing ad inventory)\b",t,re.I) and re.search(r"\b(?:competition|bidding against|same ad space|ad requests)\b",t,re.I):
+                hook=f"I read how {subject} earlier diversified mediation demand rather than add more ads."
+                question="could we test whether compatible additional demand improves net revenue per eligible request at the same ad frequency?"
             elif angle=="Historical bidding and waterfall strategy":
                 hook=f"I saw {subject}'s earlier bidding and waterfall work."
+            elif angle=="Historical SDK latency strategy" and re.search(r"\bshow rate\b",t,re.I):
+                hook=f"I read about {subject}'s earlier work on reducing ad latency and improving show rate."
             elif angle=="Historical controlled ad rollout":
                 explicit_trust=any(re.search(r"brand safety|brand integrity|customer trust|ad quality",b.group(),re.I) for a,b in pairs)
                 hook=f"I saw how {subject} earlier tested ads in controlled groups to protect "+("brand trust." if explicit_trust else "the user experience.")
@@ -448,7 +481,7 @@ def assessment(option, identity):
     if "health" in angle or "finance" in angle or "brand" in angle:
         objective="Compare compliant advertiser eligibility and net revenue per eligible impression."
     elif "rewarded" in angle or "reward value exchange" in angle:
-        objective="Compare net revenue per rewarded impression, completion rate and reward uptake."
+        objective="Compare net revenue per rewarded impression, completion rate and reward uptake"+(", alongside purchase conversion." if identity.get("iap_disclosed") else ".")
     elif "waterfall" in angle or "bidding" in angle or "auction" in angle or "mediation" in angle:
         objective="Compare net revenue per eligible ad request, bid rate, fill and load time alongside current partners."
     elif "banner" in angle or "native" in angle:
@@ -463,7 +496,7 @@ def assessment(option, identity):
         objective="Compare net ad revenue and ad load time while checking crash and ANR rates."
     else:
         objective="Compare net ad revenue per active user and retention at the current ad frequency."
-    return objective+" Keep the test "+guard+"."
+    return objective+" Run the comparison "+guard+"."
 
 
 def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
@@ -972,6 +1005,8 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
     if (winner.get("case_hook") or winner["angle"] in {route[1] for route in product_routes}) and usp_options[0].get("line"):
         ask="Open to a quick 15-minute call?"
         winner["opener"]=winner["opener"].removesuffix(ask).rstrip()+" "+usp_options[0]["line"]+" "+ask
+    if (winner["angle"]=="Historical reward value exchange" and "try new cars" in winner.get("case_hook","")) or (winner["angle"]=="Historical mediation network diversification" and "rather than add more ads" in winner.get("case_hook","")):
+        winner["opener"]=winner["linkedin_opener"]
     # Recipient focus is supplied by the operator. It changes the metric or ask, never facts about the person.
     focus={
         "Product / engineering":"I’d also check load time and stability before suggesting any change.",
@@ -1107,7 +1142,7 @@ def rank_usps(identity, report, option, recipient_focus=None):
             "TapMind could explore compatible demand through your current auction setup while keeping engineering effort low.")
     elif angle=="Historical SDK latency strategy":
         add("Lightweight integration and fail-safe",98,"Prior case addresses ad latency and SDK or app-performance overhead; no current latency estimate is inferred.",
-            "TapMind could explore a lightweight integration and built-in fail-safe so additional demand does not compromise performance.")
+            "TapMind could test incremental demand through a lightweight integration with a fail-safe, while monitoring ad load time.")
     elif angle=="Historical operational auction efficiency":
         add("Low-overhead demand integration",98,"Earlier case describes bidding/mediation and reducing operational work; current stack not established.",
             "TapMind could explore compatible advertiser demand while keeping engineering and mediation maintenance effort low.")
@@ -1341,6 +1376,14 @@ def smart_linkedin(option,app,identity,usp):
     line=usp["line"]
     if usp["key"]=="Purchase-safe yield" and "protect" in hook:
         line="TapMind can introduce additional advertiser demand without increasing ad frequency."
+    if angle=="Historical mediation network diversification" and "rather than add more ads" in hook:
+        line="TapMind could test extra brand, agency and programmatic demand on existing placements and compare net revenue per request."
+    if angle=="Historical reward value exchange" and "try new cars" in hook:
+        line="If still active, TapMind could test brand and programmatic demand on those opt-in ads without changing rewards or interrupting driving."
+    if angle=="Historical SDK latency strategy" and f.get("document_editing"):
+        line="TapMind could test extra demand via a lightweight integration on eligible ads, measuring load time without interrupting editing or saving."
+    elif angle=="Historical SDK latency strategy" and "show rate" in hook:
+        line="TapMind could test incremental demand via a lightweight integration while monitoring show rate and net revenue per request."
     if angle=="Historical native MREC strategy" and (f.get("photo_tools") or f.get("photo_sharing")):
         line="If those units still run, TapMind could add compatible brand, agency and programmatic demand while preserving photo sharing."
     if angle=="Historical native reel/video strategy" and f.get("call_identity"):

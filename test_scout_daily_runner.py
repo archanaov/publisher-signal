@@ -17,7 +17,7 @@ class DailyRunner(unittest.TestCase):
             self.assertIn("scout_finish",self.f.calls)
             self.assertTrue(any(r["status"]=="reserved" and r["bundle"]==ident for r in self.f.state["scout_state"]["aux_attempts"][auto.STATE]["records"].values()))
             return app_brief(next(x for x in self.cards if x["bundle"]==ident))
-        with patch("gtm_scout_feed.daily",return_value={}),patch("scout_auto.free_ready",return_value=True),patch("scout_auto.default_research",side_effect=research) as r:
+        with patch("gtm_scout_feed.daily",return_value={"checked":["fixture"],"errors":{},"deferred":[]}),patch("scout_auto.free_ready",return_value=True),patch("scout_auto.default_research",side_effect=research) as r:
             first=shared.daily_worker(self.rpc,qualify=True)
             second=shared.daily_worker(self.rpc,qualify=True)
         self.assertEqual(first["status"],"completed")
@@ -32,7 +32,7 @@ class DailyRunner(unittest.TestCase):
             e.assert_not_called()
 
     def test_scan_only_and_missing_free_config(self):
-        with patch("gtm_scout_feed.daily",return_value={}),patch("scout_auto.free_ready",return_value=False),patch("scout_auto.execute") as e:
+        with patch("gtm_scout_feed.daily",return_value={"checked":["fixture"],"errors":{},"deferred":[]}),patch("scout_auto.free_ready",return_value=False),patch("scout_auto.execute") as e:
             self.assertEqual(shared.daily_worker(self.rpc)["research"]["status"],"not_requested")
             self.assertEqual(shared.daily_worker(self.rpc,qualify=True)["research"]["status"],"free_configuration_unavailable")
             e.assert_not_called()

@@ -185,7 +185,11 @@ def execute(c,change,*,research=None,ready=None):
             # start a second lead in an uncertain quota state.
             blocked=True
         with change():
-            with c:complete(c,key,value,blocked)
+            with c:
+                from gtm_scout_tab import is_completed
+                if is_completed(c,card):
+                    value={"status":"hold","qualification":"Already contacted / on hold · verify owner and timing","draft_reason":"Private relationship hold; no outreach draft."}
+                complete(c,key,value,blocked)
         finished+=1
         if blocked:return {"finished":finished,"status":"Provider pause · no further automatic research today"}
     return {"finished":finished,"status":"Automatic shortlist checked within the rolling daily allowance"}

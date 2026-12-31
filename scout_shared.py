@@ -149,9 +149,10 @@ def run(rpc):
     try:
         n=SharedNet(c,session)
         result=feed.daily(c,net=n,max_checks=8)
-        session.finish(c,"failed" if session.failure else "completed")
-        if session.failure:return {"status":"partial","result":result}
-        return {"status":"completed","result":result}
+        source_coverage=result.get("coverage",feed.coverage(result))
+        success=source_coverage["status"]=="verified" and not session.failure
+        session.finish(c,"completed" if not session.failure and source_coverage["status"] in ("verified","no_due_sources") else "failed")
+        return {"status":"completed" if success else "partial","result":result,"coverage":source_coverage}
     except BaseException:
         if not session.closed:
             try:session.finish(c,"failed")
@@ -183,6 +184,7 @@ def daily_worker(rpc,*,qualify=False):
     A missing approved provider config skips research, not the scan."""
     scan=run(rpc)
     result={"status":scan["status"],"research":{"finished":0,"status":"not_requested"}}
+    if "coverage" in scan:result["coverage"]=scan["coverage"]
     if not qualify:return result
     if scan["status"]!="completed":
         result["research"]["status"]="scan_incomplete"

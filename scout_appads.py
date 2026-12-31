@@ -17,6 +17,7 @@ def groups(c,feed):
     for ident,a in feed.apps(c).items():
         try:
             host=a["domain"]
+            if feed.prospect_hold(c,a["company"],ident,host):continue
             if not feed.valid_domain(host) or urlsplit(feed.public_url(a["website"])).hostname!=host:continue
             if store_key(feed.public_url(a["store"]))!=ident or not a.get("app") or not a.get("company"):continue
             out.setdefault(host,[]).append((ident,a))
@@ -75,9 +76,9 @@ def emit(c,host,owners,rows,added,now,feed):
         system,rel=rows[k]
         cards.append(feed.make_card("New direct app-ads authorization",system,first["company"],src,feed.stamp(now),
                 app=first["app"] if unique else "",bundle=ident,store=first["store"] if unique else "",
-                event=k,publication_date=feed.stamp(now)[:10],relationship=rel,programmatic_evidence=src,
+                event=k,relationship=rel,programmatic_evidence=src,
                 scope="Developer-domain authorization; may cover multiple apps. Live demand/mediation, exact app usage and volume are unverified.",
-                reason=f"New {rel} authorization for {system} in the public developer-domain app-ads.txt compared with an earlier complete snapshot."))
+                reason=f"First observed {rel} authorization for {system} in the public developer-domain app-ads.txt compared with an earlier complete snapshot. Actual start date is unknown."))
     feed.append_cards(c,cards);return len(cards)
 
 def read(c,net,host,now,feed,core):

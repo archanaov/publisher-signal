@@ -154,6 +154,44 @@ def append_cards(c,new):
     put(c,"cards",old[-1500:])
 def apps(c):
     return get(c,"apps",{})
+def publisher_key(name):
+    n=re.sub(r"\b(?:inc|llc|ltd|limited|gmbh|corp|corporation|co)\b","",str(name or "").lower())
+    return " ".join(re.findall(r"\w+",n))
+
+def prospect_hold(c,company="",bundle="",domain=""):
+    """Private publisher/ID/domain exclusion. Never store contact details."""
+    # User explicitly excludes general-purpose AI assistant apps, not all
+    # apps by a broad publisher or all domains owned by a conglomerate.
+    domain=str(domain or "").casefold()
+    if domain in {"chatgpt.com","openai.com","claude.ai","gemini.google.com"} or bundle in {"com.openai.chatgpt","com.anthropic.claude","com.google.android.apps.bard"}:return True
+    excluded=set(get(c,"suppressed_publishers",[]))
+    normalized={publisher_key(x) for x in excluded}
+    domains={x.casefold() for x in excluded if "." in x}
+    if (company and publisher_key(company) in normalized) or (bundle and bundle in excluded) or (domain and domain in domains):return True
+    # One held exact app also holds the same verified publisher, regardless
+    # of which of its tracked developer domains generated a later signal.
+    if company:
+        for ident,a in apps(c).items():
+            if (ident in excluded or str(a.get("domain","")).casefold() in domains) and publisher_key(a.get("company"))==publisher_key(company):return True
+    # A domain linked to any held publisher is conservatively excluded from
+    # shared-domain reads, not treated as an exact per-app relationship.
+    if domain:
+        for ident,a in apps(c).items():
+            if str(a.get("domain","")).casefold()==domain and (ident in excluded or publisher_key(a.get("company")) in normalized):return True
+    return False
+
+def coverage(result):
+    """Count successful source reads, failures and deferrals, not transport."""
+    checked=len(result.get("checked",[]));failed=len(result.get("errors",{}));deferred=len(result.get("deferred",[]))
+    for v in result.get("aux",{}).values():
+        if isinstance(v,dict):
+            checked+=len(v.get("checked",[]));failed+=len(v.get("failed",[]));deferred+=len(v.get("deferred",[]))
+        elif v in ("baseline","compared","checked") or (isinstance(v,str) and v.startswith("checked:")):checked+=1
+        elif v=="not due" or (isinstance(v,str) and v.startswith("deferred")):deferred+=1
+        else:failed+=1
+    status="verified" if checked and not failed else "partial" if checked else "no_valid_reads" if failed else "no_due_sources"
+    return {"status":status,"checked":checked,"failed":failed,"deferred":deferred}
+
 def add_app(c,identity,store_id):
     source=public_url(identity["source"]);u=urlsplit(source)
     if store_id.isdigit():
@@ -211,9 +249,9 @@ def run_daily(c,net=None,clock=None,max_checks=8):
     due=[w for w in approved if now-state.get(feed_id(w),{}).get("at",0)>=DAY]
     due.sort(key=lambda w:state.get(feed_id(w),{}).get("at",0))
     # Shared quota ledger applies to both legacy BA and new daily work.
-    for w in due[:max_checks]:
+    for idx,w in enumerate(due[:max_checks]):
         if c.execute("select count(*) from budget where t>?",(time.time()-DAY,)).fetchone()[0] >=core.GLOBAL_CAP-10:
-            out["deferred"].append(w["label"]);break
+            out["deferred"].extend(v["label"] for v in due[idx:max_checks]);break
         key=feed_id(w);state[key]={"at":now,"status":"in-flight"};put(c,"attempts",state);c.commit()
         prior=get(c,"feed:"+key,None)
         try:
@@ -237,6 +275,7 @@ def run_daily(c,net=None,clock=None,max_checks=8):
             changed=pending_joins.copy()
             join_attempts=dict(prior.get("join_attempts",{})) if prior else {}
             for app_id,a in app_rows.items():
+                if prospect_hold(c,a["company"],app_id,a["domain"]):continue
                 matching={k for k,d in changed.items() if d==a["domain"] and join_attempts.get(k+":"+app_id,0)<3}
                 if not matching:continue
                 if c.execute("select count(*) from budget where t>?",(time.time()-DAY,)).fetchone()[0] >=core.GLOBAL_CAP-10:break
@@ -252,7 +291,7 @@ def run_daily(c,net=None,clock=None,max_checks=8):
                     join_attempts[k+":"+app_id]=3
                     a["ad_evidence"]=source;a["ad_evidence_at"]=stamp(now)
                     app_rows[app_id]=a
-                    events.append(make_card("New exact app-domain authorization",w["label"],a["company"],source,stamp(now),event=k,app=a["app"],bundle=app_id,store=a["store"],seller_source=w["url"],relationship=p[k],programmatic_evidence=source,reason="New seller declaration and exact ad-system/ID authorization match. The developer-domain file may cover multiple apps; live demand and placement are unconfirmed."))
+                    events.append(make_card("New exact app-domain authorization",w["label"],a["company"],source,stamp(now),event=k,app=a["app"],bundle=app_id,store=a["store"],seller_source=w["url"],relationship=p[k],programmatic_evidence=source,scope="Developer-domain authorization only; app identity is store-linked, not proof of app-specific integration.",reason="First observed seller declaration and matching exact ad-system/ID in developer app-ads.txt. Actual onboarding date, live demand and placement are unconfirmed."))
             # Keep bounded pending joins so newly tracked apps can be connected later.
             fresh["pending_joins"]=dict(list(pending_joins.items())[-1000:])
             fresh["join_attempts"]={key:v for key,v in join_attempts.items() if key.split(":",1)[0] in fresh["pending_joins"]}
@@ -322,7 +361,8 @@ def check_chart(c,net,country="in",clock=None):
     for a in lst:
         i=str(a["id"])
         if core.recent(a.get("releaseDate","")) and i not in candidates:candidates.append(i)
-    candidates=candidates[:10]
+    ai_ids={str(x.get("id")) for x in lst if str(x.get("name","")).strip().casefold() in {"chatgpt","google gemini","claude by anthropic"}}
+    candidates=[i for i in candidates if i not in ai_ids and not prospect_hold(c,(apps(c).get(i) or {}).get("company",""),i,(apps(c).get(i) or {}).get("domain",""))][:10]
     if candidates:
         lookup=f"https://itunes.apple.com/lookup?id={','.join(candidates)}&country={country}"
         b=json.loads(net.get(lookup))
@@ -337,7 +377,7 @@ def check_chart(c,net,country="in",clock=None):
             try:
                 if urlsplit(public_url(source)).hostname!="apps.apple.com" or not urlsplit(source).path.rstrip("/").endswith("/id"+i):continue
                 name=a["trackName"];publisher=a["artistName"]
-                if not name or not publisher:continue
+                if not name or not publisher or prospect_hold(c,publisher,i):continue
             except (KeyError,ValueError):continue
             verified=tracked.get(i,{})
             ad_source=verified.get("ad_evidence","") if verified.get("company")==publisher and core.recent(verified.get("ad_evidence_at","")) else ""
@@ -558,6 +598,7 @@ def daily(c,clock=None,net=None,max_checks=8):
         if not w.get("approved"):continue
         try:out["aux"]["news "+w["company"]]=check_news(c,n,w,t)
         except Exception as e:out["aux"]["news "+w["company"]]="failed: "+str(e)[:150]
+    out["coverage"]=coverage(out)
     put(c,"last_run",{"at":stamp(t),"result":out});c.commit()
     return out
 

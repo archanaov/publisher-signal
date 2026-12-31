@@ -226,7 +226,7 @@ def lead_view(x):
         pitch="Ask the existing monetization team whether they are expanding demand partnerships or improving fill and eCPMs."
         priority="Hiring · Find contact"
     elif kind=="New exact app-domain authorization":
-        signal=f"New advertising authorization linked to {x.get('label','a demand partner')}; live demand not confirmed."
+        signal=f"First observed developer-domain authorization linked to {x.get('label','a demand partner')}; actual start date, per-app integration and live demand not confirmed."
         pitch="Explore whether TapMind can add distinct demand to their existing programmatic setup."
         priority="New demand signal"
     elif kind=="New direct app-ads authorization":
@@ -271,8 +271,9 @@ def is_completed(c,x):
     for entry in feed.get(c,"completed_leads",{}).values():
         card=entry["card"]
         if (x.get("bundle") and x["bundle"]==card.get("bundle")) or (publisher_key(x.get("company","")) and publisher_key(x.get("company",""))==publisher_key(card.get("company",""))):return True
-    suppressed=feed.get(c,"suppressed_publishers",[])
-    return publisher_key(x.get("company","")) in suppressed or (x.get("bundle") and x["bundle"] in suppressed)
+    domain=(feed.apps(c).get(x.get("bundle","")) or {}).get("domain","")
+    if not domain and x.get("source","").endswith("/app-ads.txt"):domain=urlsplit(x["source"]).hostname or ""
+    return feed.prospect_hold(c,x.get("company",""),x.get("bundle",""),domain)
 def set_completed(c,x,done):
     items=feed.get(c,"completed_leads",{})
     key=lead_id(x)
@@ -308,6 +309,7 @@ def render_run(st,c,p,ext,shared=None):
             try:
                 with st.spinner("Checking due sources with the shared Scout worker…"):result=run(shared)
                 st.session_state["scout_shared_result"]=result["status"]
+                st.session_state.pop("scout_auto_result",None)
                 if result["status"]=="completed":
                     try:
                         with st.spinner("Qualifying the highest-priority unresearched leads and drafting outreach…"):
@@ -345,11 +347,11 @@ def render_run(st,c,p,ext,shared=None):
         if st.button("Run today",disabled=not current or quota(c)>=core.GLOBAL_CAP-2,key="scout_run_today"):
             try:
                 with change(c,p,shared):feed.daily(c,max_checks=8)
-                st.success("Due-source check completed; deferred sources and errors are listed separately.");st.rerun()
+                st.rerun()
             except (ValueError,OSError,sqlite3.Error):st.warning("Check stopped safely.")
         if quota(c)>=core.GLOBAL_CAP-2:st.caption("Rolling request budget exhausted; wait for due checks.")
 
-def render_research(st,x,key):
+def render_research(st,x,key,c=None):
     opened=st.button("Research",key="scout_research_"+key)
     if opened:
         st.session_state["scout_selected_research"]=key
@@ -357,6 +359,9 @@ def render_research(st,x,key):
     from scout_outreach import audience,draft_plan,recipient_focus
     from datetime import date
     target=st.text_input("App ID or company (verify identity before outreach)",value=x.get("bundle") or x.get("company",""),max_chars=250,key="scout_research_target_"+key)
+    if c is not None and (feed.prospect_hold(c,company=target,bundle=target,domain=target) or feed.prospect_hold(c,x.get("company",""),x.get("bundle",""))):
+        st.info("Already contacted / on hold — verify owner and timing. No draft.")
+        return
     with st.expander("Optional verified contact and publisher audience"):
         poc_name=st.text_input("Contact name",key="scout_poc_name_"+key,max_chars=80)
         poc_title=st.text_input("Contact role",key="scout_poc_title_"+key,max_chars=120)
@@ -401,6 +406,9 @@ def render_research(st,x,key):
     st.write("**Audience qualification:** "+q["status"])
     if q["dau"] is not None:st.caption(f"Publisher-confirmed DAU: {q['dau']:,}")
     if q["mau"] is not None:st.caption(f"Estimated monthly active users: {q['mau']:,.0f} (internal estimate; not DAU)")
+    if c is not None and feed.prospect_hold(c,identity.get("publisher",""),target):
+        st.info("Resolved publisher is already on a private outreach hold — verify owner and timing. No draft.")
+        return
     plan=draft_plan(r,x,q,poc_name,poc_title,poc_email,poc_verified)
     if plan["angle"] and q["exact"]:
         st.write("**Best monetization opportunity:** "+plan["angle"])
@@ -451,8 +459,13 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
     from scout_auto import summary as auto_summary,matching as auto_matching,candidate_sort,candidate_bundle
     try:auto_records=auto_summary(c)["records"]
     except ValueError:auto_records={}
-    def rank(x):
+    def safe_prepared(x):
         prepared=auto_matching(auto_records,x,publisher_key)
+        if prepared and feed.prospect_hold(c,x.get("company",""),prepared.get("bundle","")):
+            return {"status":"hold","qualification":"Existing relationship / on hold","draft_reason":"Verify owner and timing; no outreach draft."}
+        return prepared
+    def rank(x):
+        prepared=safe_prepared(x)
         return ((prepared or {}).get("status")=="ready",
                 bool(x.get("person")) and x.get("kind")=="Official dated monetization appointment",
                 candidate_sort(x))
@@ -469,9 +482,16 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
         with st.expander(f"Related evidence for listed publishers ({len(related)})"):
             for x in related[:30]:
                 st.write(lead_view(x)["title"]+" · "+x["kind"]);st.link_button("Related source",x["source"])
-    if last.get("at"):st.caption("Last checked: "+last["at"][:10])
+    if last.get("at"):
+        st.caption("Last attempted: "+last["at"][:10])
+        cov=last.get("result",{}).get("coverage",feed.coverage(last.get("result",{})))
+        msg=f"Source coverage: {cov['checked']} valid · {cov['failed']} failed · {cov['deferred']} deferred."
+        if cov["status"]=="no_valid_reads":st.warning(msg+" No valid source reads. Prior baselines retained; no new changes verified.")
+        elif cov["status"]=="partial":st.warning(msg+" Partial coverage; no claims for failed sources.")
+        elif cov["status"]=="no_due_sources":st.info(msg+" No due-source observations this run.")
+        else:st.caption(msg)
     st.caption("Discovery checks reviewed public sources and tracked apps. A seller or hiring signal is not proof of live mediation, audience size, or available contact.")
-    ready_count=sum((auto_matching(auto_records,x,publisher_key) or {}).get("status")=="ready" for x in opportunities)
+    ready_count=sum((safe_prepared(x) or {}).get("status")=="ready" for x in opportunities)
     st.caption(f"{ready_count} qualified, draft-ready · {len(opportunities)-ready_count} candidates to qualify. Audience qualification is required before outreach.")
     if opportunities:
         for x in opportunities[:30]:
@@ -480,7 +500,7 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
             st.caption(v["priority"]+" | Found "+x["observed"][:10])
             st.write("**Why now:** "+v["signal"])
             st.write("**Who to contact:** "+v["contact"])
-            prepared=auto_matching(auto_records,x,publisher_key)
+            prepared=safe_prepared(x)
             if prepared:
                 st.write("**Qualification:** "+prepared.get("qualification","Research attempt recorded; result not available."))
                 if prepared.get("app"):st.caption("App checked: "+prepared["app"])
@@ -512,14 +532,25 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
                     if x.get("contact_source"):st.link_button("Role evidence",x["contact_source"])
                     if x.get("programmatic_evidence") and x["programmatic_evidence"]!=x["source"]:st.link_button("Advertising evidence",x["programmatic_evidence"])
             key=lead_id(x)
-            render_research(st,x,key)
+            render_research(st,x,key,c)
+            if st.button("Already in discussion / testing — hold",key="scout_hold_"+key):
+                with change(c,p,shared):
+                    with c:
+                        held=feed.get(c,"suppressed_publishers",[])
+                        additions=[publisher_key(x["company"])]
+                        if x.get("bundle"):additions.append(x["bundle"])
+                        new=list(dict.fromkeys(held+additions))
+                        if len(new)>5000:raise ValueError("Hold limit reached")
+                        feed.put(c,"suppressed_publishers",new)
+                        st.session_state.pop("scout_private_hold",None)
+                st.rerun()
             if st.button("Mark done",key="scout_done_"+key):
                 with change(c,p,shared):
                     with c:set_completed(c,x,True)
                 st.rerun()
             st.divider()
         st.download_button("Download leads",core.export(opportunities,False),file_name="gtm-opportunities.csv",key="scout_daily_csv")
-    else:st.info("No verified new ad monetization opportunities yet. Check back after the next daily scan.")
+    else:st.info("No outreach opportunities in the saved feed. This does not establish that no new signals exist.")
     with st.expander(f"Completed leads ({len(completed)})"):
         for key,item in reversed(list(completed.items())):
             x=item["card"]
@@ -530,10 +561,23 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
                     with c:set_completed(c,x,False)
                 st.rerun()
     if updates:
-        with st.expander(f"New evidence for previously contacted publishers ({len(updates)})"):
+        with st.expander(f"Hold / verify owner and timing — updates for previously contacted publishers ({len(updates)})"):
             for x in updates[:30]:
                 st.write(lead_view(x)["title"]+" · "+x["kind"])
                 st.link_button("Source update",x["source"])
+    with st.expander("Private outreach holds / existing relationships"):
+        st.caption("Already in discussion, testing, live, or not a prospect: verify owner and timing. Held publishers stay out of new drafts even after a new seller signal.")
+        raw=st.text_area("Publisher names, exact app IDs or developer domains (one per line)", "\n".join(feed.get(c,"suppressed_publishers",[])),key="scout_private_hold")
+        if st.button("Save private outreach holds",key="scout_hold_save"):
+            try:
+                excluded=list(dict.fromkeys(publisher_key(n) if not re.fullmatch(r"(?:[0-9]{5,15}|[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)",n) else n for n in (x.strip() for x in raw.splitlines()) if n))
+                tracked=feed.apps(c)
+                domain_keys={a["domain"].casefold() for a in tracked.values() if a.get("domain")}
+                excluded=list(dict.fromkeys(n.casefold() if n not in tracked and n.casefold() in domain_keys else n for n in excluded))
+                if len(excluded)>5000 or any(len(n)>250 for n in excluded):raise ValueError("Hold limit")
+                with change(c,p,shared):feed.put(c,"suppressed_publishers",excluded)
+                st.rerun()
+            except ValueError:st.warning("Invalid hold list.")
     if completed:st.caption("Completed status survives daily feed imports and is kept in the private checkpoint. Download it before a hosted reset.")
     if not shared:st.download_button("Download private SQLite checkpoint (includes completed leads)",backup(c),file_name="gtm-scout-checkpoint.sqlite",key="scout_quick_backup")
     if not advanced:return
@@ -561,15 +605,13 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
         st.caption("Unreviewed, oversized, partial or blocked endpoints never generate additions/removals. Up to 30 watches; all calls share 300-request global budget, with per-host and per-run limits, so some may be deferred.")
     with st.expander("App discovery sources and contacted publishers"):
         raw=st.text_area("Reviewed publisher and industry RSS URLs (one per line)", "\n".join(x["url"] for x in feed.get(c,"discovery_watches",[])),key="scout_discovery_urls")
-        suppress=st.text_area("Already contacted publisher names or exact app IDs (private)", "\n".join(feed.get(c,"suppressed_publishers",[])),key="scout_suppress")
         approved=st.checkbox("I have reviewed these source URLs and permitted public use",key="scout_discover_confirm")
         if st.button("Save discovery and exclusions",disabled=not approved,key="scout_discover_save"):
             try:
                 urls=list(dict.fromkeys(feed.public_url(u.strip()) for u in raw.splitlines() if u.strip()))
-                excluded=list(dict.fromkeys(publisher_key(n) if not re.fullmatch(r"(?:[0-9]{5,15}|[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)",n) else n for n in (x.strip() for x in suppress.splitlines()) if n))
-                if len(urls)>5 or len(excluded)>5000:raise ValueError("Maximum 5 discovery feeds and 5000 exclusions")
+                if len(urls)>5:raise ValueError("Maximum 5 discovery feeds")
                 with change(c,p,shared):
-                    with c:feed.put(c,"discovery_watches",[dict(url=u,approved=True) for u in urls]);feed.put(c,"suppressed_publishers",excluded)
+                    with c:feed.put(c,"discovery_watches",[dict(url=u,approved=True) for u in urls])
                 st.success("Saved privately. External scans require the same configuration in the authoritative runner.");st.rerun()
             except ValueError:st.warning("Invalid reviewed discovery configuration.")
     with st.expander("Approved official hiring and newsroom feeds"):
