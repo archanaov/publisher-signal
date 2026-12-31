@@ -31,3 +31,22 @@ Import the resulting private dashboard feed. A later actual check (not merely a 
 Generic discovery reads one due, explicitly reviewed RSS feed per run, up to three matching dated articles and three exact linked store listings; the article must name the app and store must independently disclose advertising, or prior exact iOS store-linked ad evidence must be current. Unknown DAU and modeled MAU are not interchangeable. Qualification requires confirmed DAU strictly >5000 OR exact recent AppGoblin estimated MAU strictly >7000 plus known eligible ad inventory and geography; web pageviews retain separate 500K minimum. No automatic source enablement or job-hire inference. Configure exclusions privately and synchronize the same runner configuration before externally managed scans. New evidence for already-contacted or completed publishers is separated from new leads. Source limits never increase AppGoblin/other provider quotas.
 
 Shared mode (requires a separately provisioned, private and explicitly activated Scout database): set SCOUT_SHARED_REQUIRED="1", SCOUT_SHARED_URL to the dedicated project HTTPS URL and SCOUT_SHARED_SECRET to that project's server-only secret in secure Streamlit Secrets and the authorized scheduled worker environment. No secrets or private records belong in GitHub. Deploy code before setting secrets, disable the old SQLite scanner before importing the sanitized current Scout checkpoint and rolling timestamps, test anonymous denial and fenced competing worker claims, and only activate when the old worker is paused and migration verified. Shared mode never falls back to a local network scanner. The button **Run now** uses a shared fenced lease and database precharge before each attempt. The scheduled command is python -m scout_shared --run. No manual file exchange after verified cutover. Remote service outage or quota/lease denial fails closed. All source restrictions and provider quotas still apply. Only authorized Scout state (not legacy BA records or contacts) is persisted in the shared schema. Previously completed and suppressed publishers stay private.
+
+### Unattended shared worker
+
+With the same dedicated Scout service configured securely in the private runner,
+run `python -m scout_shared --run` once daily independently of Streamlit. Do not
+schedule a second SQLite scanner. It reports only scan status and research
+count/status, not publisher records. A partial scan exits nonzero and does not
+start automatic research.
+
+For an explicitly authorized daily research pilot, `python -m scout_shared --run --qualify`
+also uses the existing shared automatic shortlist ledger (maximum two starts
+rolling 24 hours, across hosted and scheduled runs combined; including failed
+starts). Provide separately authorized recurring-free AppGoblin configuration
+only through a secure server environment. Without it the scan still runs but
+research is skipped; never substitute a paid or trial key. A lost/contended
+reservation stops the automatic stage, with no retry or local ledger fallback.
+Use a private durable reviewed-library path if supplied. No email is sent.
+Do not assume a scheduled worker is activated until it successfully authenticates
+and a real due check is recorded in shared state.

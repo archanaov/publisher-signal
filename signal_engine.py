@@ -8,7 +8,7 @@ import threading
 from pitch import ranked_suggest, clean, implemented_format_evidence
 from appgoblin import signals
 from apple_lookup import lookup as apple_lookup, identity as apple_identity
-from website_research import store_links, merge_links, navigation, product_facts, match_seed
+from website_research import store_links, merge_links, navigation, product_facts, match_seed, lifecycle_notice
 from source_catalog import catalog_matches
 from business_reports import report_queries, report_row
 from sec_research import SecDesk
@@ -354,19 +354,19 @@ def case_family_key(url,title=""):
 
 def select_article_urls(evidence, catalog):
     """Read at most one reviewed bookmark and then the strongest independent search leads."""
-    ordered = sorted(evidence, key=lambda row: (row.get("kind")=="Publisher ad-design lead",not row.get("context_only"),
+    ordered = sorted(evidence, key=lambda row: (bool(row.get("lifecycle_lead")),row.get("kind")=="Publisher ad-design lead",not row.get("context_only"),
                      row.get("partner_case",False) and row.get("monetization",False), row.get("monetization", False), row.get("exact_app", False), row.get("product_doc", False), row.get("liveops_hint",False), bool(row.get("date"))), reverse=True)
     # Reserve one of the three reads for the strongest issuer report, when available.
     reports=sorted((r for r in ordered if r.get("business_report")),
                    key=lambda r:(r.get("preview_relevant",False),r.get("date") or "", "sec.gov/Archives/" in r["source"],
                                  bool(re.search(r"reports|results|earnings",r["title"],re.I))),reverse=True)
-    all_urls = [r["source"] for r in reports[:1]] + list(catalog[:1]) + [r["source"] for r in ordered if not r.get("business_report")] + [r["source"] for r in reports[1:]] + list(catalog[1:])
+    all_urls = [r["source"] for r in ordered if r.get("lifecycle_lead")][:1] + [r["source"] for r in reports[:1]] + list(catalog[:1]) + [r["source"] for r in ordered if not r.get("business_report")] + [r["source"] for r in reports[1:]] + list(catalog[1:])
     selected, seen, families = [], set(), set()
     titles={r["source"]:r.get("title","") for r in evidence}
     for url in all_urls:
         key = article_key(url)
         family=case_family_key(url,titles.get(url,""))
-        if key and key not in seen and family not in families and not u_is_index(url):
+        if key and key not in seen and family not in families and not u_is_index(url,titles.get(url,"")):
             selected.append(url)
             seen.add(key);families.add(family)
         if len(selected) >= ARTICLE_URLS:
@@ -530,9 +530,13 @@ def exact_listing(rows, ident):
             return {"app":title,"publisher":name,"source":row["url"],"listing":listing,"ads_disclosed":False}
     return None
 
-def u_is_index(url):
-    path = urlsplit(url).path.rstrip("/").rsplit("/",1)[-1]
-    return path in {"case-studies","success-stories","case","casestudies"}
+def u_is_index(url,title=""):
+    path = urlsplit(url).path.rstrip("/")
+    slug=path.rsplit("/",1)[-1]
+    # Aggregator vendor profile / list pages are not an individual app case.
+    return slug in {"case-studies","success-stories","case","casestudies"} or (
+        bool(re.search(r"/(?:company|companies|vendor|vendors|provider|providers)/[^/]+$",path,re.I))
+        and bool(re.search(r"\bcase studies\b.{0,55}\bcustomer (?:success(?:es)?|stories)\b",title,re.I)))
 
 class Desk:
     def __init__(self, client_factory=Search, sec_factory=None, google_factory=None):
@@ -752,7 +756,7 @@ class Desk:
                         out["website_calls"]+=1
                         read_pairs=[]
                         try:
-                            raw=client.fetch_articles([x['url'] for x in batch],f"Open actual publisher pages linked by the official store for {app} ({name}). Preserve visible markdown navigation links to the exact app, advertising, news, product, investor, FAQ and privacy pages; extract concrete ad-funded product, format, subscription and monetization facts. No personal data or inferred active SDKs.")
+                            raw=client.fetch_articles([x['url'] for x in batch],f"Open actual publisher pages linked by the official store for {app} ({name}). Preserve visible markdown navigation links to the exact app, advertising, news, product, investor, FAQ and privacy pages; extract concrete ad-funded product, format, subscription and monetization facts, plus any official app end-of-service notice and effective date with its complete surrounding sentence. No personal data or inferred active SDKs.")
                             for r in source_rows(raw,article=True):
                                 seed=match_seed(r['url'],batch,article_key)
                                 if seed and len(r['_text'].strip())>=60 and len(read_pairs)<len(batch) and not any(q[1]['url']==seed['url'] for q in read_pairs):read_pairs.append((r,seed))
@@ -766,6 +770,8 @@ class Desk:
                             if seed['role']=="website":
                                 for url in navigation(row,seed,article_key,app):
                                     found_links.append({'url':url,'role':'website'})
+                            notice=lifecycle_notice(row,i,True) if seed["role"]=="website" else None
+                            if notice:website_context.append(notice)
                             facts=product_facts(row,app,ident,store_signals) if seed['role'] in {"website","support"} else None
                             if facts:
                                 apply_facts(facts)
@@ -839,8 +845,8 @@ class Desk:
                 initial_objective="Find original first-party ad monetization announcement and official game monetization partner case study. Search narrowly for rewarded advertising and revenue; exclude acquisition and IAP-only articles."
             else:
                 initial_queries=None;initial_objective=None
-            hits=discover(initial_objective or "Find individual public articles for this exact app or publisher from a publisher, ad-tech partner, or measurement company. Prefer monetization case studies about ad demand, ad revenue, yield, rewarded ads or documented formats. Separate acquisition and payback studies, and look for LiveOps monetization or payer-segment offer case studies (these describe purchase strategy, not ad yield); also look for the publisher’s recent product launches or membership changes involving the exact app.",
-                 initial_queries or [f'"{brand}" in app ad monetization',f'"{company_alias}" ad revenue case study',f'"{brand}" acquisition payback case study',f'"{brand}" LiveOps monetization player segment offers case study'])
+            hits=discover(initial_objective or "Find individual public articles for this exact app or publisher from a publisher, ad-tech partner, or measurement company. Prefer monetization case studies about ad demand, ad revenue, yield, rewarded ads or documented formats. Separate acquisition and payback studies, and look for LiveOps monetization or payer-segment offer case studies (these describe purchase strategy, not ad yield); also look for the publisher’s recent product launches or membership changes involving the exact app, or an official dated end-of-service announcement that supersedes monetization opportunities.",
+                 initial_queries or [f'"{brand}" in app ad monetization',f'"{company_alias}" ad revenue case study',f'"{brand}" acquisition payback case study',f'"{brand}" LiveOps monetization player segment offers case study',f'"{brand}" app "end of service" shutdown official'])
             if not hits and out["identity"]:
                 out["errors"].append("No case-study search results returned.")
             def collect(rows, verified=False):
@@ -850,6 +856,10 @@ class Desk:
                     if row["url"] in known:
                         continue
                     if verified and len(row["_text"].strip()) < 100:
+                        continue
+                    notice=lifecycle_notice(row,out.get("identity"),verified)
+                    if notice:
+                        out["evidence"].append(notice)
                         continue
                     # On a successful read, match against article text as well as the heading.
                     hay=(row["title"]+" "+row["_text"]).lower()
@@ -943,7 +953,7 @@ class Desk:
                         case=True
                     case=case or (title_entity and liveops_hint and exact_app) or (title_entity and title_outcome and not rankings) or (
                         title_entity and host_matches(host,PARTNER_HOSTS) and bool(re.search(r"ad revenue|fill rates?|monetization|eCPM|ad earnings|advertising revenue|app[- ]open revenue|arpdau",row["_text"],re.I)))
-                    if not case or rankings or u_is_index(row["url"]):
+                    if not case or rankings or u_is_index(row["url"],row["title"]):
                         funding=bool(re.search(r"\b(?:funding round|series [abc] funding|raises .{0,50} funding|raised .{0,50} funding|seed funding)\b",row["title"],re.I))
                         if funding and title_entity and not rankings and len(out["evidence"])<8:
                             out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],"kind":"Funding lead: verify with the company or investor","scope":lookup_name,"exact_app":False,"monetization":False,"acquisition":False,"context_only":True})
@@ -1003,7 +1013,7 @@ class Desk:
                 collect(discover("Find original ad-tech vendor case studies for this exact app, especially its documented ad formats, ad monetization, app-open, native, rewarded placements, payer segmentation and ad yield. Prefer primary Google AdMob and Unity LevelPlay case libraries over acquisition or generic revenue articles. Also look for a case about the exact developer’s game portfolio even if the individual title is not mentioned; keep its scope at publisher level.",partner_queries(app,name)))
                 targeted=out["evidence"];out["evidence"]=[]
                 seen=set()
-                for item in sorted(targeted+prev,key=lambda x:(bool(x.get("partner_case") and x.get("monetization")),bool(x.get("monetization")),bool(x.get("exact_app"))),reverse=True):
+                for item in sorted(targeted+prev,key=lambda x:(bool(x.get("lifecycle_lead")),bool(x.get("partner_case") and x.get("monetization")),bool(x.get("monetization")),bool(x.get("exact_app"))),reverse=True):
                     if item["source"] not in seen:
                         out["evidence"].append(item);seen.add(item["source"])
                 out["evidence"]=out["evidence"][:8]
@@ -1018,7 +1028,7 @@ class Desk:
                 fresh=out["evidence"]
                 combined=fresh+old_evidence
                 seen=set();out["evidence"]=[]
-                for row in sorted(combined,key=lambda x:bool(x.get("business_report")),reverse=True):
+                for row in sorted(combined,key=lambda x:(bool(x.get("lifecycle_lead")),bool(x.get("business_report"))),reverse=True):
                     if row["source"] not in seen:
                         out["evidence"].append(row);seen.add(row["source"])
                 reports=[x for x in out["evidence"] if x.get("business_report")]
@@ -1080,7 +1090,7 @@ class Desk:
                 # details when unrelated acquisition pages share one fetch.
                 # It replaces the first general batch, not an extra request.
                 design_lead=next((r for r in preview if r.get("kind")=="Publisher ad-design lead"),None)
-                design_focus=bool(game_no_ads and design_lead and not any(r.get("business_report") for r in preview))
+                design_focus=bool(game_no_ads and design_lead and not any(r.get("business_report") or r.get("lifecycle_lead") for r in preview))
                 if design_focus:article_urls=[design_lead["source"]]
                 article_stats=out["article_check"]
                 article_stats["attempted"]=len(article_urls)
@@ -1090,7 +1100,7 @@ class Desk:
                         out["searches"]+=1
                         response=client.fetch_articles(article_urls,
                           f"Read the exact publisher article for {app}. Preserve the actual previously implemented rewarded ad format, the player's opt-in choice and feedback, and exact named app. Do not infer current ads, financial results or current mediation." if design_focus else
-                          f"Read the actual source for listed publisher {name} and exact target app {app} (base title {brand}); distinguish similarly named sequels and other portfolio titles. Extract the specific sentence naming the target app and its operating performance in a business review, or ad monetization evidence. For a LiveOps case, preserve exact player-paying-status segmentation, offer strategy, events, and the app name; do not treat IAP results as ad yield. For first-party historical ad design, preserve the precise implemented ad format, explicit opt-in design and player feedback even if no numeric ad outcomes are disclosed. Include the issuer's heading and period. Read recent verified product or ad-format announcements, or the relevant section of an earnings release or PDF. Extract title, reporting period/date, correct issuer, named publisher/app, and the exact commercial evidence (advertising revenue direction, premium or open programmatic volume, demand, ad formats, or historical case-study outcome). Preserve the actual sentence documenting an executed ad format or integration (including specific native MREC, banner floor-price tests, native video, outstream, interstitial or rewarded formats, bidder-pool expansion, bidding and waterfall, or ad-free benefits) and nearby audience UX, performance/retention or revenue context, even if a numeric outcome is unavailable. Preserve the main-text sentences, not navigation or search snippets. Distinguish explicit portfolio-level strategy from app-specific evidence and proposed future formats. If an interim report explicitly describes the exact game’s sustained long-term operations, preserve that sentence and reporting period; never confuse a sequel with the original. Do not infer current app performance.")
+                          f"Read the actual source for listed publisher {name} and exact target app {app} (base title {brand}); distinguish similarly named sequels and other portfolio titles. Extract the specific sentence naming the target app and its operating performance in a business review, or ad monetization evidence. For a LiveOps case, preserve exact player-paying-status segmentation, offer strategy, events, and the app name; do not treat IAP results as ad yield. For first-party historical ad design, preserve the precise implemented ad format, explicit opt-in design and player feedback even if no numeric ad outcomes are disclosed. Include the issuer's heading and period. Read recent verified product or ad-format announcements, or the relevant section of an earnings release or PDF. Extract title, reporting period/date, correct issuer, named publisher/app, and the exact commercial evidence (advertising revenue direction, premium or open programmatic volume, demand, ad formats, or historical case-study outcome). Preserve the actual sentence documenting an executed ad format or integration (including specific native MREC, banner floor-price tests, native video, outstream, interstitial or rewarded formats, bidder-pool expansion, bidding and waterfall, or ad-free benefits) and nearby audience UX, performance/retention or revenue context, even if a numeric outcome is unavailable. Preserve the main-text sentences, not navigation or search snippets. Distinguish explicit portfolio-level strategy from app-specific evidence and proposed future formats. If an interim report explicitly describes the exact game’s sustained long-term operations, preserve that sentence and reporting period; never confuse a sequel with the original. For official lifecycle notices preserve the exact target app heading and complete sentence specifying end-of-service effective date. Do not infer current app performance.")
                         allowed={article_key(url) for url in article_urls}
                         seen=set()
                         for row in source_rows(response,article=True):
@@ -1200,9 +1210,10 @@ class Desk:
                 # Deduplicate and visit sources from several lanes, not only the top
                 # three hits. Keep a hard budget and preserve previously read evidence.
                 pool=[];seen=set(tried)
+                titles={r["source"]:r.get("title","") for r in new+candidates}
                 for url in [*reviewed,*select_article_urls(new,[]),*[r["source"] for r in new+candidates]]:
                     key=article_key(url)
-                    if key and key not in seen and not u_is_index(url):
+                    if key and key not in seen and not u_is_index(url,titles.get(url,"")):
                         pool.append(url);seen.add(key)
                 remaining=max(0,EXTENDED_ARTICLE_LIMIT-len(tried))
                 pool=pool[:remaining]
@@ -1213,7 +1224,7 @@ class Desk:
                     allowed={article_key(u) for u in batch}
                     read=[]
                     try:
-                        response=client.fetch_articles(batch,f"Read original sources for {name}, exact app {app}, and verified parent {parent}. Retrieve exact advertising revenue and its comparison period, demand, fill, specific ad format, named bidder or mediation strategy, user experience/retention, ad-free or monetization product changes, and dated financial/partner results. For first-party ad design preserve the actual decision about rewarded versus other formats, explicit opt-in choices and player feedback even without numeric results. Separate app-level from group-level and historical evidence.")
+                        response=client.fetch_articles(batch,f"Read original sources for {name}, exact app {app}, and verified parent {parent}. Retrieve exact advertising revenue and its comparison period, demand, fill, specific ad format, named bidder or mediation strategy, user experience/retention, ad-free or monetization product changes, and dated financial/partner results. For first-party ad design preserve the actual decision about rewarded versus other formats, explicit opt-in choices and player feedback even without numeric results. For official dated shutdown notices preserve the exact app headline and explicit end-of-service date label or full sentence. Separate app-level from group-level and historical evidence.")
                         read=[r for r in source_rows(response,article=True) if article_key(r["url"]) in allowed and len(r["_text"].strip())>=100]
                     except (RuntimeError,ValueError,TypeError):
                         out["errors"].append("Additional source read unavailable; keeping earlier evidence.")

@@ -183,7 +183,11 @@ with analysis_tab:
                 st.caption("Articles were found and read, but none passed the evidence check. See Article checks. Other available evidence may still inform the opener.")
             else:
                 st.caption("No matching public article surfaced in this search. Other available evidence may still inform the opener.")
-        if r.get("pitch"):
+        if (r.get("recommendation") or {}).get("hold_outreach"):
+            rec=r["recommendation"]
+            st.warning(rec["angle"]+" — "+rec["why"])
+            st.link_button("Official notice",rec["source"])
+        elif r.get("pitch"):
             rec=r["recommendation"]
             st.subheader(rec["angle"])
             st.write(rec["why"])

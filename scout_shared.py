@@ -176,15 +176,44 @@ def edit(rpc,c):
             except SharedUnavailable:pass
         raise
 
+def daily_worker(rpc,*,qualify=False):
+    """Unattended entry point. Scan first, then optionally use the same
+    bounded, shared reservation ledger as the authenticated Run now UI.
+    No fallback; no outreach sending; a partial scan never starts research.
+    A missing approved provider config skips research, not the scan."""
+    scan=run(rpc)
+    result={"status":scan["status"],"research":{"finished":0,"status":"not_requested"}}
+    if not qualify:return result
+    if scan["status"]!="completed":
+        result["research"]["status"]="scan_incomplete"
+        return result
+    from scout_auto import execute,free_ready
+    if not free_ready():
+        result["research"]["status"]="free_configuration_unavailable"
+        return result
+    try:
+        c=mirror(rpc.call("scout_read"))
+        try:
+            automatic=execute(c,lambda:edit(rpc,c))
+        finally:c.close()
+        result["research"]={"finished":int(automatic["finished"]),"status":automatic["status"]}
+    except (SharedUnavailable,ValueError,OSError,sqlite3.Error):
+        # A lost reservation or authority is not retried. Report the scan
+        # independently; no local records or provider credentials are printed.
+        result["research"]["status"]="stopped_safely"
+    return result
+
 if __name__=="__main__":
     import argparse
     p=argparse.ArgumentParser(description="Shared Scout worker. No local fallback.")
     p.add_argument("--run",action="store_true")
+    p.add_argument("--qualify",action="store_true",help="Optionally draft for qualified leads; requires approved free provider configuration.")
     args=p.parse_args()
     if not args.run:raise SystemExit("Run must be requested")
     try:
         rpc=configuration()
         if rpc is None:raise SharedUnavailable("Shared Scout not configured")
-        result=run(rpc)
-        print(json.dumps({"status":result["status"]}))
+        result=daily_worker(rpc,qualify=args.qualify)
+        print(json.dumps(result))
+        if result["status"]!="completed":raise SystemExit(1)
     except SharedUnavailable as error:raise SystemExit(str(error))

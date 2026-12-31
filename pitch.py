@@ -488,6 +488,12 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
         app=app.split(":",1)[0].strip()
     base=identity.get("source")
     ag=report.get("source")
+    lifecycle=next((row for row in evidence if row.get("lifecycle_end") and row.get("exact_app") and not row.get("context_only") and row.get("read_mode") in {"page text","article extract"}),None)
+    if lifecycle:
+        why=f"The official app notice gives an end-of-service date of {lifecycle['lifecycle_end']}. Hold prospecting; older monetization results do not override a closure notice."
+        result=_option("Hold: publisher announced app closure",100,why,"",lifecycle["source"],"qualification",extra=(base,))
+        result.update(linkedin_opener="",hold_outreach=True,alternatives=[],selected_usp={"key":"qualify","score":0,"why":why,"line":""},usp_alternatives=[])
+        return result
     market_status=summaries.get("summary",{}).get("market_status")
     summary_present="summary" in summaries
     known_activity=any(type(metrics.get(k)) in (int,float) and metrics[k]>0 for k in
