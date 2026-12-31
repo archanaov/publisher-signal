@@ -30,3 +30,49 @@ class CaseActions(unittest.TestCase):
         for text in ("We plan to introduce app open ads and frequency capping. Retention improved and ad revenue grew in another app.","We could introduce app open ads. Retention improved and ad revenue grew with a separate app.","The app will implement rewarded ads to unlock voice effects. Total revenue improved."):
             self.assertFalse(action_candidates(dict(case(FIXTURES[0]),_text=text),"Example"))
 if __name__=="__main__":unittest.main()
+
+class LiveSourceRegression(unittest.TestCase):
+    def test_compact_app_brand_with_exact_link(self):
+        from signal_engine import exact_store_brand_case
+        i={"app":"Radio FM","publisher":"RadioFM"}
+        title="RadioFM achieves increased ARPDAU with app open ads"
+        body="RadioFM is a radio app, [RadioFM](https://play.google.com/store/apps/details?id=com.radio.fmradio)."
+        self.assertTrue(exact_store_brand_case(i,title,body,"com.radio.fmradio"))
+        self.assertTrue(exact_store_brand_case(i,title,"RadioFM is a popular radio app."))
+        self.assertFalse(exact_store_brand_case(i,"RadioFM 2 boosts ad revenue",body,"com.radio.fmradio"))
+        self.assertFalse(exact_store_brand_case(dict(i,publisher="Unrelated Studio"),title,"RadioFM is a popular radio app."))
+        self.assertFalse(exact_store_brand_case(dict(i,publisher="Unrelated Studio"),title,"RadioFM is a popular radio app. com.radio.fmradio.other","com.radio.fmradio"))
+    def test_audio_not_news(self):
+        from signal_engine import store_signals
+        from pitch import product_ad_guard
+        i={"app":"Sample Radio","publisher":"Example","source":"https://example.org/store","ads_disclosed":True}
+        i.update(store_signals("Listen to internet radio stations, view news headlines and stories, stream entertainment channels."))
+        self.assertTrue(i["product_features"]["live_audio"])
+        self.assertIn("station playback",product_ad_guard(i))
+        out=ranked_suggest(i,[])
+        self.assertNotEqual(out["angle"],"News feed: protect readership")
+    def test_live_case_collector_replay(self):
+        from unittest.mock import patch
+        from signal_engine import Desk
+        source=FIXTURES[0][1]
+        listing="https://play.google.com/store/apps/details?id=com.radio.fmradio"
+        title="RadioFM achieves 20% increase in ARPDAU with app open ads"
+        # Primary public source facts, compact brand spelling and heading-like
+        # text reproduced as a short independent fact summary, not full article.
+        body=("RadioFM integrated app open ads into the Android app. Limited ad display to two opens per day per user. "
+              "The results included eCPM increase and ARPDAU increase with steady retention. "
+              "RadioFM is a popular radio app with stations from around the world. "
+              "[RadioFM](https://play.google.com/store/apps/details?id=com.radio.fmradio). "
+              "A two-week test tracked retention and negative reviews; the app increased ad revenue.")
+        def row(u,t,b):return {"url":u,"title":t,"excerpts":[b]}
+        class Client:
+            def search(self,objective,queries):
+                if "exact official Google Play" in objective:
+                    return {"results":[row(listing,"Radio FM - Apps on Google Play","[RadioFM](https://play.google.com/store/apps/developer?id=RadioFM)\nContains ads\nIn-app purchases. Listen to radio stations. [Website](https://appradiofm.com/)")]}
+                return {"results":[row(source,title,body)]}
+            def fetch_articles(self,urls,objective):
+                return {"results":[row(source,title,body)] if source in urls else []}
+        with patch("signal_engine.signals",return_value=None):
+            result=Desk(lambda:Client()).research("com.radio.fmradio",deep=True)
+        self.assertEqual(result["recommendation"]["angle"],"Historical app-open frequency cap")
+        self.assertIn("two-per-day",result["recommendation"]["linkedin_opener"])

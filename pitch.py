@@ -79,6 +79,7 @@ def product_ad_guard(identity):
         ("financial_transactions","without interrupting payments or using sensitive financial data"),
         ("walking_rewards","without interfering with step rewards or using sensitive activity data"),
         ("language_learning","without interrupting lessons or reducing paid learning features"),
+        ("live_audio","without interrupting listening or delaying station playback"),
         ("editorial_feed","without disrupting reading or reserved premium campaigns"),
         ("video_entertainment","without increasing playback interruptions"),
         ("alarm_utility","without disrupting wake-up tasks"),
@@ -839,6 +840,7 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
     product_routes=(
         ("walking_rewards","Walking rewards: protect reward economics","walking incentives and activity tracking","eligible existing ads outside step counting and reward redemption, if available","without changing reward value or using sensitive activity data"),
         ("language_learning","Education: protect lesson flow","short learning lessons and practice","eligible ads between completed lessons, if available","without interrupting learning or reducing paid-plan value"),
+        ("live_audio","Live audio: protect listening","radio station listening and streaming","eligible existing ads around station discovery, if available","without interrupting playback"),
         ("editorial_feed","News feed: protect readership","curated news and article browsing","eligible existing feed or article ads, if available","without adding reading interruptions or competing with reserved campaigns"),
         ("video_entertainment","Video entertainment: protect viewing","streaming video and entertainment","eligible existing video ads, if available","without increasing interruptions or weakening paid access"),
         ("episodic_audio","Audio series: protect listening flow","serialized audio and listening","existing ad opportunities between listening sessions, if you have them","without interrupting playback"),
@@ -862,8 +864,8 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
     if ad:
         for feature,angle,observed,target,protection in product_routes:
             if not features.get(feature):continue
-            if feature=="editorial_feed" and (features.get("weather_alerts") or features.get("live_scores")):continue
-            if feature=="video_entertainment" and (features.get("episodic_video") or features.get("episodic_audio")):continue
+            if feature=="editorial_feed" and (features.get("weather_alerts") or features.get("live_scores") or features.get("live_audio")):continue
+            if feature=="video_entertainment" and (features.get("episodic_video") or features.get("episodic_audio") or features.get("live_audio")):continue
             signal="The verified listing or linked product page documents "+observed+". The format is a proposed discussion, not a detected placement."
             if established:
                 signal+=f" AppGoblin estimates {mau:,.0f} monthly active users; this is modeled and not a traffic or placement measurement."
@@ -1287,6 +1289,9 @@ def rank_usps(identity, report, option, recipient_focus=None):
             "TapMind could add relevant brand, agency and programmatic demand to eligible existing inventory without interrupting the experience.")
     if angle=="Health utility: contextual ad yield":
         add("Contextual advertiser fit",94,"Health information can be sensitive; benefit should not depend on targeting sensitive health data.","TapMind could explore relevant contextual advertiser demand on eligible inventory without using sensitive health data.")
+    if angle=="Free-tier yield while protecting the premium plan":
+        add("Free-tier yield with premium protection",98,"The published subscription benefit means only eligible free-tier ad inventory should be evaluated.",
+            "TapMind could bring brand, agency and programmatic demand to existing free-tier ads without increasing frequency or reducing the paid experience.")
     if angle=="Recent ad-free benefit update":
         add("Preserve paid ad-removal value",98,"A dated exact-app notice documents changed paid ad-removal benefits.",
             "TapMind could bring additional demand to eligible free-user ads without reducing the value of paid ad skips.")

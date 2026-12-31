@@ -260,6 +260,30 @@ def case_matches_app_descriptor(app, title, body, ident=""):
     matched=tokens.intersection(text.split())
     return len(matched)>=2 and len(matched)/len(tokens)>=.66 and bool(re.search(r"\b(?:app|application|mobile game)\b",text))
 
+def exact_store_brand_case(identity,title,body,ident=""):
+    """Exact app-store link or compact co-branded spelling, with a named app.
+    Only called for read, trusted partner articles. Avoid generic title-word
+    matches and never accept a sequel or a sibling product.
+    """
+    app=clean(identity.get("app",""))
+    publisher=clean(identity.get("publisher",""))
+    compact=lambda x:re.sub(r"[^a-z0-9]","",x.lower())
+    brand=compact(app)
+    if len(brand)<7 or len(set(brand))<5:return False
+    words=clean(title)
+    body_words=clean(body)
+    aliases={app,brand}
+    aliases={x for x in aliases if x}
+    match=next((x for x in aliases if f" {x} " in f" {words} " and f" {x} " in f" {body_words} "),None)
+    if not match or re.search(r"\b"+re.escape(match)+r"\s+(?:2|ii|sequel|pro|lite)\b",words):return False
+    # Require either exact listing ID or a single-token brand also matching
+    # the store-listed developer and explicitly described as the app.
+    if ident and PACKAGE.fullmatch(ident) and re.search(r"(?<![\w.])"+re.escape(ident)+r"(?![\w.])",body):
+        return True
+    if brand!=compact(publisher) or match!=brand or app==brand:return False
+    return bool(re.search(r"\b"+re.escape(match)+r"\s+(?:(?:is|operates|provides)\s+(?:a|an|the)\s+)?(?:[a-z0-9-]+\s+){0,7}(?:app|application)\b",body_words))
+
+
 def corroborated_short_app_case(identity,title,body,ident=""):
     """Short brands are accepted only with trusted publisher/app corroboration.
     An app-like word in a case title and unrelated mention are not sufficient.
@@ -459,6 +483,7 @@ def store_signals(text):
         "daily_games":bool(re.search(r"\bdaily\b.{0,50}\b(?:games?|puzzles?|crosswords?)\b|\b(?:games?|puzzles?|crosswords?)\b.{0,50}\bdaily\b",main,re.I)),
         "membership":bool(re.search(r"\b(?:membership|members.only|VIP members|subscription|paid members)\b",main,re.I)),
         "immersive_game":bool(re.search(r"\bMMORPG\b|open[- ]world.{0,30}\b(?:game|RPG)\b|\b(?:multiplayer role.playing|immersive RPG)\b",main,re.I)),
+        "live_audio":bool(re.search(r"\b(?:radio stations?|internet radio|live radio|FM radio)\b",main,re.I) and re.search(r"\b(?:listen|listening|tune in|stream|playback)\w*\b",main,re.I)),
         "episodic_audio":bool(re.search(r"\b(?:audio stor(?:y|ies)|audio series|audio drama|audiobooks?|serialized audio)\b",main,re.I) and re.search(r"\b(?:episode|chapter|listen|listening|series)\w*\b",main,re.I)),
         "episodic_video":bool(re.search(r"\b(?:short drama|vertical drama|short films?|short-form video|mini drama|drama series)\w*\b",main,re.I) and re.search(r"\b(?:episodes?|chapters?|watch|unlock|stream)\w*\b",main,re.I)),
         "alarm_utility":bool(re.search(r"\b(?:alarm clock|wake[- ]up alarm|wake[- ]up mission|alarm dismissal)\b",main,re.I) and re.search(r"\b(?:wake|sleep|alarm|dismiss)\w*\b",main,re.I)),
@@ -960,7 +985,8 @@ class Desk:
                             if len(out["evidence"])>=8:
                                 break
                             continue
-                    if not (exact_name or exact_app or exact_brand):
+                    compact_case=bool(verified and host_matches(host,PARTNER_HOSTS) and exact_store_brand_case(out["identity"] or {},row["title"],row["_text"],ident))
+                    if not (exact_name or exact_app or exact_brand or compact_case):
                         continue
                     if key and out["identity"]:
                         update=news_row(row,name,(out["identity"] or {}).get("app",name),sites,verified,support_links=(out["identity"] or {}).get("website_links",[]))
@@ -969,7 +995,7 @@ class Desk:
                             if len(out["evidence"])>=8:break
                             continue
                     case=bool(re.search(r"case stud(?:y|ies)|success stor(?:y|ies)|\/case[-_]?stud|\/case/",row["title"]+" "+row["url"],re.I))
-                    title_entity=f" {clean(lookup_name)} " in f" {clean(row['title'])} " or f" {clean(brand)} " in f" {clean(row['title'])} " or paired_alias
+                    title_entity=f" {clean(lookup_name)} " in f" {clean(row['title'])} " or f" {clean(brand)} " in f" {clean(row['title'])} " or paired_alias or compact_case
                     title_outcome=bool(re.search(r"fill rates?|CPMs?|ad revenue|ad monetization|app[- ]open revenue|arpdau|ad earnings",row["title"],re.I))
                     rankings=bool(re.search(r"top grossing|top \d+|leaderboard|rankings",row["title"],re.I))
                     liveops_hint=bool(re.search(r"\b(?:liveops|live ops|monetization campaigns|player segments|segmented offers)\b",row["title"]+" "+row["_text"],re.I))
@@ -1025,7 +1051,8 @@ class Desk:
                         and (f" {norm(company_alias)} " in f" {body_words} " or case_matches_app_descriptor(app,row["title"],row["_text"],ident))
                         and not re.search(r"\b"+re.escape(alias)+r"\s+(?:2|ii|sequel)\b",body_words))
                         or co_branded_app_case(out["identity"] or {},row["title"],row["_text"])
-                        or corroborated_short_app_case(out["identity"] or {},row["title"],row["_text"],ident)))
+                        or corroborated_short_app_case(out["identity"] or {},row["title"],row["_text"],ident)
+                        or exact_store_brand_case(out["identity"] or {},row["title"],row["_text"],ident)))
                     scope=brand if app_exact or strong_short or liveops_signal or (in_title and acquisition and not yield_signal) else lookup_name
                     if verified:
                         kind=kind.replace("Potential monetization case","Historical monetization case").replace("Mixed: acquisition and monetization signals","Historical case: acquisition and monetization")
