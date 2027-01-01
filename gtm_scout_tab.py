@@ -553,6 +553,8 @@ def render_research(st,x,key,c=None):
                     st.write(alt["angle"]+" · "+str(alt["score"]))
                     st.caption(alt["why"])
     if plan["draft_ready"]:
+        if plan.get("contact_route")=="referral":
+            st.info("Referral first: this verified role appears outside publisher ad monetization. The app is qualified; find the appropriate owner before sharing the detailed proposal.")
         st.success("Lead qualified; copy-ready drafts for review. Nothing is sent.")
         if plan["recipient"]:st.caption("Verified recipient supplied by you: "+plan["recipient"])
         # Draft values can change with optional POC input. Versioned widget

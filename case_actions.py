@@ -251,3 +251,35 @@ def publisher_screen_rule_case(case, identity):
     hook=f"I read how {owner} previously automated interstitial screen rules."
     why="Verified publisher-level historical deployment and measured outcomes, not evidence that this title uses those triggers or that additional demand caused the uplift. Do not increase impressions to replicate the historical result."
     return "Historical publisher screen-rule monetization",why,hook,PROPOSALS["Historical publisher screen-rule monetization"][1]
+
+def publisher_title_collision(case,identity):
+    """A company and one of its apps can share a brand. Require the actual
+    experiment target in the article rather than attributing the headline.
+    Only explicit named experiment subjects trigger the negative gate.
+    """
+    if not case.get("partner_case") or case.get("read_mode") not in {"page text","article extract"}:
+        return False
+    owner=re.sub(r"(?:[, .]+(?:inc|limited|ltd|llc|corp|gmbh|jsc|ead|plc))\.?$","",str(identity.get("publisher","")),flags=re.I).strip()
+    app=re.split(r"\s+[-–—|]\s+|[:™®]",str(identity.get("app","")),maxsplit=1)[0].strip()
+    normalize=lambda x: ' '.join(re.findall(r"\w+",x.casefold()))
+    if len(owner)<5 or normalize(app)!=normalize(owner):return False
+    own=r"(?<!\w)"+re.escape(owner)+r"(?!\w)"
+    title=str(case.get("title",""))
+    if not re.search(own,title,re.I):return False
+    body=re.split(r"(?im)^\s*#{0,6}\s*(?:Related resources|Related case studies|Related stories)\s*$",str(case.get("_text","")),maxsplit=1)[0]
+    # Establish that the shared brand in the body is actually the company label.
+    if not re.search(own+r"[^.!?\n]{0,100}\b(?:game production company|game developer|mobile app publisher|game studio|app publisher|app developer)\b",body,re.I):return False
+    # The following anchored fragments isolate named title from adjacent prose.
+    # No fuzzy inference from related links or portfolio lists.
+    patterns=(r"\boperational success of\s+(.{3,95}?)(?=,|[.!?\n])",
+              r"\b(?:ad strategy|ad monetization strategy|advertising strategy) for\s+(.{3,95}?)(?=,\s+(?:resulting|leading|which|yielding)|[.!?\n])")
+    targets=[]
+    for pattern in patterns:
+        for match in re.finditer(pattern,body,re.I):
+            value=match.group(1).strip(" \"“”'’")
+            if not re.search(r"\b(?:their|the|our|its|another|all|multiple|players?|users?|apps?|games?|publishers?)\b",value,re.I):
+                targets.append(normalize(value))
+    if not targets:return False
+    # If either target could be the app/brand (including longer variant), retain
+    # ordinary exact-app adjudication. Only internally consistent mismatch gates.
+    return all(normalize(app) not in x and x not in normalize(app) for x in targets) and len(set(targets))==1

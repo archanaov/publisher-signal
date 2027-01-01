@@ -102,8 +102,24 @@ def upcoming_appointment(card, today=None):
     from gtm_scout_feed import appointment_pending
     return appointment_pending(card,today)
 
+def contact_route(title):
+    """Only clear role evidence changes the next action, never guesses authority.
+
+    A verified buyer-side/acquisition or internal-service role is a referral
+    path, not a reason to pitch a publisher-side demand partnership directly.
+    Mixed titles naming ad monetization take precedence over broad role words.
+    """
+    role=plain(title,120).casefold()
+    if not role:return "team"
+    if re.search(r"\b(?:ad monetiz\w*|monetiz\w*|ad operations|ad[ -]?ops|publisher[ -]+partnerships?|ad[ -]+yield)\b",role):
+        return "direct"
+    if re.search(r"\b(?:user acquisition|performance marketing|paid media|media buy\w*|talent acquisition|recruit\w*|human resources|customer support|customer success|people operations|accountant|payroll|legal counsel)\b",role):
+        return "referral"
+    return "direct"
+
 def recipient_focus(title):
     title=plain(title).lower()
+    if contact_route(title)=="referral":return "Ad monetization"
     if re.search(r"engineer|developer|cto|technical|product",title):return "Product / engineering"
     if re.search(r"monetiz|ad.?ops|programmatic|yield|ad tech|advertising",title):return "Ad monetization"
     if re.search(r"founder|ceo|growth|partnership|business|commercial|revenue|sales|marketing",title):return "Business / partnerships"
@@ -201,6 +217,19 @@ def draft_plan(brief,card,qualification,name="",title="",email="",poc_verified=F
     email=plain(email,180) if poc_verified else ""
     email=email if EMAIL.fullmatch(email) else ""
     title=plain(title,120) if poc_verified else ""
+    route=contact_route(title)
+    if route=="referral":
+        # A named POC's unrelated role is an explicit handoff/referral clue.
+        # Preserve the researched opportunity internally, not an unsupported
+        # assumption about this person's role or the app's performance.
+        greeting="Hi "+(first or "Team")
+        referral=f"Who would be the best person to speak with about ad monetization partnerships for {app}?"
+        linkedin_ref=(greeting+", " if first else "")+referral
+        result.update(draft_ready=True,draft_reason="Verified role suggests a referral first; share the researched proposal with the appropriate owner.",
+            contact_route="referral",recipient=email,subject=f"Ad monetization contact for {app}",
+            body=f"{greeting},\n\n{referral} At TapMind, we work alongside existing monetization partners to explore incremental ad revenue.\n\nThanks,\nArchana",
+            linkedin=linkedin_ref,linkedin_note="",recipient_focus="Ad monetization")
+        return result
     measure=role_measure(title,angle,rec.get("decision"))
     body=strip_cta(opener)
     # Preserve the engine's best-fit capability in the longer draft where
@@ -209,7 +238,7 @@ def draft_plan(brief,card,qualification,name="",title="",email="",poc_verified=F
     if line and not PRIVATE.search(line) and "tapmind" not in body.lower():
         body+=" "+line
     subject=f"Ad monetization opportunity for {app}"
-    result.update(draft_ready=True,draft_reason="Draft uses the chosen angle, not a promise of performance.",
+    result.update(draft_ready=True,draft_reason="Draft uses the chosen angle, not a promise of performance.",contact_route=route,
        recipient=email,subject=subject,body=f"Hi {first or 'Team'},\n\n{body}\n\n{measure} Would you be open to a 15-minute discussion?\n\nBest regards,\nArchana\nTapMind",
        linkedin=linkedin,linkedin_note=linkedin_note,recipient_focus=recipient_focus(title))
     return result

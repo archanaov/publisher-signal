@@ -1,5 +1,5 @@
 import re
-from case_actions import action_candidates, PROPOSALS, publisher_screen_rule_case
+from case_actions import action_candidates, PROPOSALS, publisher_screen_rule_case, publisher_title_collision
 from store_review_reasoning import review_opportunities
 from opportunity_reasoning import current_objectives, compare_opportunities, publisher_no_ads_policy, inventory_adjudication
 
@@ -517,6 +517,7 @@ def assessment(option, identity):
 def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
     if not identity:
         return None
+    evidence=[row for row in evidence if not publisher_title_collision(row,identity)]
     report=appgoblin or {}
     summaries=report.get("summaries",{})
     metrics=summaries.get("summary",{}).get("metrics",{})

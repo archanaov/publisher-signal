@@ -7,7 +7,7 @@ from datetime import date
 from email.utils import parsedate_to_datetime
 import threading
 from pitch import ranked_suggest, clean, implemented_format_evidence
-from case_actions import action_candidates
+from case_actions import action_candidates, publisher_title_collision
 from opportunity_reasoning import historical_supplier_constraint
 from appgoblin import signals
 from store_disclosure import store_badges, merge_ad_disclosure
@@ -1257,6 +1257,13 @@ class Desk:
                         or partner_named_app_case(out["identity"] or {},row["title"],row["_text"],ident)))
                     app_exact=linked_outcome or named_app_scope
                     scope=brand if app_exact or strong_short or liveops_signal or (in_title and acquisition and not yield_signal) else lookup_name
+                    if verified and publisher_title_collision(dict(title=row["title"],source=row["url"],
+                        partner_case=host_matches(host,PARTNER_HOSTS),read_mode=row["read_mode"],_text=article_body),out["identity"] or {}):
+                        out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],
+                            "kind":"Publisher case about another title; not target-app evidence","scope":lookup_name,
+                            "exact_app":False,"monetization":False,"acquisition":False,"context_only":True,
+                            "partner_case":True,"read_mode":row["read_mode"],"_text":row["_text"]})
+                        continue
                     if verified and host_matches(host,PARTNER_HOSTS) and not (app_exact or strong_short or liveops_signal):
                         from case_actions import publisher_screen_rule_case
                         if publisher_screen_rule_case(dict(title=row["title"],source=row["url"],exact_app=False,
