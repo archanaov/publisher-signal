@@ -7,7 +7,7 @@ from datetime import date
 from email.utils import parsedate_to_datetime
 import threading
 from pitch import ranked_suggest, clean, implemented_format_evidence
-from case_actions import action_candidates, publisher_title_collision, portfolio_metric_scope, footnote_banner_scope
+from case_actions import action_candidates, publisher_title_collision, portfolio_metric_scope, footnote_banner_scope, explicit_shared_brand_portfolio
 from opportunity_reasoning import historical_supplier_constraint
 from appgoblin import signals
 from store_disclosure import store_badges, merge_ad_disclosure
@@ -1286,7 +1286,7 @@ class Desk:
                                           r"banners?|native (?:ads?|video|formats?|MREC)|MREC|app[- ]open|in.app ads?|ad placements?|ad demand|fill rates?)\b",article_body,re.I))
                     if verified and title_entity and (first_party or host_matches(host,PARTNER_HOSTS)):
                         verified_format_scope=verified_format_case_scope(brand,name,row["title"],article_body)
-                        service_case=bool(exact_app and host_matches(host,PARTNER_HOSTS) and any(c[0]=="Historical rewarded connectivity access" for c in action_candidates({"source":row["url"],"exact_app":True,"monetization":True,"read_mode":row["read_mode"],"_text":article_body},(out["identity"] or {}).get("app",name))))
+                        service_case=bool(exact_app and host_matches(host,PARTNER_HOSTS) and any(c[0] in {"Historical rewarded connectivity access","Historical separate rewarded-video auction test"} for c in action_candidates({"source":row["url"],"title":row["title"],"partner_case":True,"exact_app":True,"monetization":True,"read_mode":row["read_mode"],"_text":article_body},(out["identity"] or {}).get("app",name))))
                         if verified_format_scope or service_case or (exact_app and implemented_format_evidence(article_body)) or ((compact_case or exact_app) and (hybrid_ad_revenue_outcome(article_body) or mediation_quality_outcome(article_body))):
                             yield_signal=True
                     liveops_signal=bool(exact_app and liveops_hint and re.search(r"\b(?:paying|payers?)\b",row["_text"],re.I)
@@ -1341,8 +1341,11 @@ class Desk:
                             kind="Potential monetization case"
                     if verified:
                         kind=kind.replace("Potential monetization case","Historical monetization case").replace("Mixed: acquisition and monetization signals","Historical case: acquisition and monetization")
+                    portfolio_only=explicit_shared_brand_portfolio(dict(partner_case=host_matches(host,PARTNER_HOSTS),read_mode=row["read_mode"],_text=row["_text"],linked_app_outcome=linked_outcome),out["identity"] or {})
+                    if portfolio_only and yield_signal:
+                        kind="Historical monetization case: publisher portfolio only"
                     out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],"kind":kind,
-                        "scope":scope,"exact_app":app_exact or strong_short or (exact_app and liveops_signal),"linked_app_outcome":linked_outcome,"outcome_only_scope":bool(linked_outcome and (not (named_app_scope or strong_short) or f" {alias} " not in f" {title_words} ")),"verified_format_scope":verified_format_scope,"partner_case":host_matches(host,PARTNER_HOSTS),"first_party":bool(objective_first_party),"monetization":yield_signal,"acquisition":acquisition,"liveops_signal":liveops_signal,"liveops_hint":liveops_hint,
+                        "scope":lookup_name if portfolio_only else scope,"exact_app":not portfolio_only and bool(app_exact or strong_short or (exact_app and liveops_signal)),"linked_app_outcome":linked_outcome,"outcome_only_scope":bool(linked_outcome and (not (named_app_scope or strong_short) or f" {alias} " not in f" {title_words} ")),"verified_format_scope":verified_format_scope,"partner_case":host_matches(host,PARTNER_HOSTS),"first_party":bool(objective_first_party),"monetization":yield_signal,"acquisition":acquisition,"liveops_signal":liveops_signal,"liveops_hint":liveops_hint,
                         "read_mode":row.get("read_mode","search preview"),"context_only":verified and not (yield_signal or acquisition or liveops_signal),"_text":row["_text"]})
                     if len(out["evidence"])>=8:
                         break

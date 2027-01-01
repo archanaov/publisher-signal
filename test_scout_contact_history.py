@@ -15,7 +15,10 @@ class ContactHistoryTests(unittest.TestCase):
         self.f=Fixture();self.rpc=shared.RPC("https://abcdefghijklmnopqrst.supabase.co","fixture-key",self.f.transport)
         self.prior=card(1,company="Fixture Product Brand")
         self.sibling=card(2,company="Fixture Holding Ltd")
-        self.other=card(3,company="Different Developer LLC")
+        self.other=dict(card(3,company="Different Developer LLC"),source="https://shared.example/app-ads.txt")
+        # Shared files do not establish common ownership, but authorization must match registration.
+        self.prior["source"]="https://shared.example/app-ads.txt"
+        self.sibling["source"]="https://new.example/app-ads.txt"
         self.apps={self.prior["bundle"]:{"company":"Fixture Holding LLC","domain":"shared.example"},
                    self.sibling["bundle"]:{"company":"Fixture Holding Ltd","domain":"new.example"},
                    self.other["bundle"]:{"company":"Different Developer LLC","domain":"shared.example"}}

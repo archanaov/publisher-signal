@@ -65,9 +65,9 @@ def save(c,value):
 def exact_id(value):
     return isinstance(value,str) and bool(re.fullmatch(r"(?:[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+|[0-9]{5,15})",value))
 
-def candidate_bundle(c,x,publisher_key):
+def candidate_bundle(c,x,publisher_key,*,app_rows=None):
     bundle=x.get("bundle")
-    if exact_id(bundle):return bundle
+    if exact_id(bundle):return "" if feed.registration_conflict(c,x,app_rows=app_rows) else bundle
     owner=publisher_key(x.get("company",""))
     if not owner:return ""
     # A company signal can be applied automatically only to a unique
@@ -75,7 +75,7 @@ def candidate_bundle(c,x,publisher_key):
     # are ambiguous; ask the operator which app instead.
     import gtm_scout_core as core
     domain=authorization_host(x)
-    matches=[ident for ident,a in feed.apps(c).items()
+    matches=[ident for ident,a in (feed.apps(c) if app_rows is None else app_rows).items()
              if exact_id(ident) and publisher_key(a.get("company",""))==owner
              and a.get("ad_evidence") and core.recent(a.get("ad_evidence_at",""))
              and (not domain or a.get("domain")==domain)]
@@ -124,15 +124,16 @@ def reserve(c,now=None):
     current=list({lead_id(x):x for x in feed.cards(c)+feed.legacy_cards(c)}.values())
     from scout_priority import evaluate
     app_rows=feed.apps(c)
+    valid_signals=[y for y in current if not feed.registration_conflict(c,y,app_rows=app_rows)]
     def rank(x):
-        bundle=candidate_bundle(c,x,publisher_key)
-        return (evaluate(x,current,bundle=bundle,app_domain=app_rows.get(bundle,{}).get("domain",""))["score"],candidate_sort(x))
+        bundle=candidate_bundle(c,x,publisher_key,app_rows=app_rows)
+        return (evaluate(x,valid_signals,bundle=bundle,app_domain=app_rows.get(bundle,{}).get("domain",""))["score"],candidate_sort(x))
     for x in sorted(current,key=rank,reverse=True):
         key=lead_id(x);pub=publisher_key(x.get("company",""))
         if not pub or pub in used_pub or key in rows or is_completed(c,x):continue
         if not feed.actionable(x) or not feed.fresh_signal(x):continue
         if upcoming_appointment(x) or x.get("effective_month","")>core.now()[:7]:continue
-        bundle=candidate_bundle(c,x,publisher_key)
+        bundle=candidate_bundle(c,x,publisher_key,app_rows=app_rows)
         if not bundle or bundle in used_app or is_completed(c,dict(x,bundle=bundle)):continue
         rows[key]={"at":now,"status":"reserved","publisher":pub,"bundle":bundle}
         save(c,v)
@@ -217,7 +218,10 @@ def execute(c,change,*,research=None,ready=None):
         with change():
             with c:
                 from gtm_scout_tab import is_completed
-                if is_completed(c,card):
+                if feed.registration_conflict(c,card):
+                    value={"status":"hold","qualification":"Hold · "+feed.registration_conflict(c,card),
+                           "draft_reason":"Exact ownership or domain changed during research; no outreach draft."}
+                elif is_completed(c,card):
                     value={"status":"hold","qualification":feed.CONTACTED_LABEL if feed.previously_contacted(c,card.get("company",""),card.get("bundle","")) else "Already contacted / on hold · verify owner and timing","draft_reason":"Private relationship hold; no outreach draft."}
                 complete(c,key,value,blocked)
         finished+=1

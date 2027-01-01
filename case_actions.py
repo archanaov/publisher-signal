@@ -2,6 +2,11 @@
 import re
 
 PROPOSALS={
+    "Historical separate rewarded-video auction test": (
+        "Incremental rewarded-video demand with purchase safeguards",
+        "If those optional videos still run, TapMind could compare additional brand, agency and programmatic demand at the same reward and eligibility, without modifying the offerwall.",
+        "Confirm current rewarded-video inventory, compatible mediation and purchase-inactivity eligibility. Randomly assign eligible users before opt-in; keep coin value, reward criteria, frequency, offerwall and paid access fixed. Compare net revenue per assigned user including purchases, reward completion, retention and core task completion. The combined hybrid monetization result is not an isolated rewarded-video or bidder uplift.",
+    ),
     "Historical app-specific banner brand demand": (
         "Incremental brand demand on existing banners",
         "If those banners are still eligible, TapMind could test additional brand, agency and programmatic demand without increasing ad frequency or changing the layout.",
@@ -124,6 +129,31 @@ PROPOSALS={
     ),
 }
 
+def explicit_shared_brand_portfolio(case, identity):
+    """When the app and company share a brand, explicit portfolio-wide
+    implementation and outcome statements do not establish title-level scope.
+    Preserve verified outcome-link and exact dataset exceptions."""
+    if not case.get("partner_case") or case.get("read_mode") not in {"page text","article extract"} or case.get("linked_app_outcome"):
+        return False
+    label=re.split(r"[:™®]|\s+[-–—|]\s+",str(identity.get("app","")),maxsplit=1)[0]
+    owner=re.sub(r"(?:[, .]+(?:inc|limited|ltd|llc|corp))\.?$","",str(identity.get("publisher","")),flags=re.I).strip()
+    compact=lambda x:re.sub(r"[^a-z0-9]","",x.casefold())
+    if len(compact(label))<5 or compact(label)!=compact(owner):return False
+    body=str(case.get("_text",""))
+    portfolio=r"\b(?:across|throughout) (?:the |its |their )?(?:app|apps|mobile|game|gaming) portfolio\b"
+    action=r"\b(?:implemented|integrated|deployed|adopted|partnered|activated|leveraged|rolled out|monetization approach)\b"
+    outcome=r"\b(?:growth|increased|improved|grew|achieved|lift|results?)\b"
+    clauses=re.split(r"(?<=[.!?])\s+|[\n\r]+",body)
+    if not any(re.search(portfolio,c,re.I) and re.search(action,c,re.I) for c in clauses):return False
+    if not any(re.search(portfolio,c,re.I) and re.search(outcome,c,re.I) for c in clauses):return False
+    # Exact title-specific intervention or an actual exact store link may
+    # establish a separate experiment; avoid a whole-case downgrade then.
+    full=str(identity.get("app",""))
+    if full!=label and any(re.search(re.escape(full),c,re.I) and re.search(action,c,re.I) for c in clauses):return False
+    if identity.get("store_id") and str(identity["store_id"]) in body:return False
+    return True
+
+
 def offerwall_headline(case):
     return bool(case.get("partner_case") and re.search(r"\boffer[- ]?walls?\b",case.get("title", ""),re.I))
 
@@ -171,6 +201,26 @@ def action_candidates(case,app):
     rows=[]
     def add(angle,hook,why,priority=7):
         rows.append((angle,why+" The historical experiment does not establish the current stack or results.",hook+" "+PROPOSALS[angle][1]+" Open to a quick 15-minute call?",hook,priority))
+    # An offerwall headline sometimes describes two independently executed
+    # interventions. A named rewarded-video deployment plus purchase gating
+    # and a separate bidder experiment is actionable; combined revenue is not.
+    # Do not use a vendor's passing mention of rewarded ads or a proposed test.
+    if offerwall_headline(case) and case.get("partner_case") and not case.get("outcome_only_scope") and not re.search(r"\b(?:across|throughout) (?:the |its |their )?(?:app|game|mobile) portfolio\b",t,re.I):
+        clauses=re.split(r"(?<=[.!?])\s+|[\n\r]+",case.get("_text",""))
+        verified=[x for x in clauses if not re.search(uncertain,x,re.I)
+                  and not re.search(unrelated,x,re.I)]
+        launched=any(re.search(r"\b(?:implemented|introduced|launched|deployed|rolled out)\b[^.!?;]{0,65}\brewarded video ads?\b",x,re.I)
+                     and not re.search(r"\boffer[- ]?walls?\b",x,re.I) for x in verified)
+        # No purchase activity is a positive eligibility constraint.
+        eligibility=any(re.search(r"\b(?:show|serve|display|showed|served|displayed|eligible|eligibility)\b[^.!?;]{0,95}\b(?:after|following)\s+\d+\s+days?\s+of\s+no\s+(?:in[- ]app purchase|IAP)\s+activity\b",x,re.I)
+                        and not re.search(r"\b(?:will|would|could|might|may|plans?|planned|never|not)\b",x,re.I) for x in clauses)
+        distinct_offerwall=any(re.search(r"\b(?:implemented|introduced|launched|deployed|rolled out|implement)\b[^.!?;]{0,75}\boffer[- ]?walls?\b",x,re.I)
+                               and not re.search(r"\brewarded video\b",x,re.I) for x in verified)
+        bidder_test=any(re.search(r"\b(?:A/B test(?:ed|ing)?|tested|randomly assigned)\b[^.!?;]{0,100}\b(?:adding|additional|new|added)\b[^.!?;]{0,45}\b(?:networks?|bidders?|demand sources?)\b",x,re.I) for x in verified)
+        if launched and eligibility and distinct_offerwall and bidder_test and re.search(result,t,re.I) and re.search(done,t,re.I) and not re.search(unrelated,t,re.I):
+            add("Historical separate rewarded-video auction test",f"I read how {app} tested rewarded videos for users inactive on purchases.",
+                "The exact-app case separately documents rewarded-video deployment and an executed bidder test, unlike the offerwall-only intervention. Its combined hybrid monetization outcome cannot establish rewarded-video-only or bidder-only growth. Preserve the established purchase eligibility and reward economics.",14)
+            return rows
     if primary_offerwall_case(case):
         add("Historical offerwall diversification",f"I read how {app} previously explored monetization through offerwalls.",
             "The executed historical intervention was an offerwall, not a standard rewarded video placement. TapMind offerwall capability is not established; the reported vendor outcome is not a comparable benchmark for supported ad formats. Any test must use independently confirmed, separate eligible inventory rather than modifying the offerwall.",13)

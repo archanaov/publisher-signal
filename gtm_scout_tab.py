@@ -415,6 +415,10 @@ def render_run(st,c,p,ext,shared=None):
         if quota(c)>=core.GLOBAL_CAP-2:st.caption("Rolling request budget exhausted; wait for due checks.")
 
 def render_research(st,x,key,c=None):
+    conflict=feed.registration_conflict(c,x) if c is not None else ""
+    if conflict:
+        st.info("Hold · "+conflict+" Review the exact app in Analyze; no outreach draft from this earlier signal.")
+        return
     opened=st.button("Research",key="scout_research_"+key)
     if opened:
         st.session_state["scout_selected_research"]=key
@@ -591,17 +595,21 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
     from scout_auto import summary as auto_summary,matching as auto_matching,candidate_sort,candidate_bundle
     try:auto_records=auto_summary(c)["records"]
     except ValueError:auto_records={}
+    app_rows=feed.apps(c)
     def safe_prepared(x):
-        prepared=auto_matching(auto_records,x,publisher_key,resolved_bundle=candidate_bundle(c,x,publisher_key),related_signals=draft_signals)
+        conflict=feed.registration_conflict(c,x,app_rows=app_rows)
+        if conflict:
+            return {"status":"hold","qualification":"Hold · "+conflict,
+                    "draft_reason":"Review the exact app in Analyze before using any earlier outreach."}
+        prepared=auto_matching(auto_records,x,publisher_key,resolved_bundle=candidate_bundle(c,x,publisher_key,app_rows=app_rows),related_signals=draft_signals)
         if prepared and is_completed(c,dict(x,bundle=prepared.get("bundle",""))):
             return {"status":"hold","qualification":feed.CONTACTED_LABEL if feed.previously_contacted(c,x.get("company",""),prepared.get("bundle","")) else "Existing relationship / on hold","draft_reason":"Verify owner and timing; no outreach draft."}
         return prepared
     from scout_priority import evaluate
-    ranking_signals=tuple(opportunities)
-    draft_signals=ranking_signals+tuple(x for x in archive if x.get("authorization_superseded_at"))
-    app_rows=feed.apps(c)
+    ranking_signals=tuple(x for x in opportunities if not feed.registration_conflict(c,x,app_rows=app_rows))
+    draft_signals=ranking_signals+tuple(x for x in archive if x.get("authorization_superseded_at") and not feed.registration_conflict(c,x,app_rows=app_rows))
     def assessment(x):
-        bundle=candidate_bundle(c,x,publisher_key)
+        bundle=candidate_bundle(c,x,publisher_key,app_rows=app_rows)
         return evaluate(x,ranking_signals,bundle=bundle,app_domain=app_rows.get(bundle,{}).get("domain",""))
     def rank(x):
         prepared=safe_prepared(x)
@@ -671,7 +679,7 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
                         for j,url in enumerate(prepared["sources"]):st.link_button(f"Internal source {j+1}",url)
             else:
                 st.write("**Starting hypothesis (research to qualify):** "+v["pitch"])
-                if not candidate_bundle(c,x,publisher_key):st.caption("Qualification question: which exact app's ad inventory and audience should we review?")
+                if not candidate_bundle(c,x,publisher_key,app_rows=app_rows):st.caption("Qualification question: which exact app's ad inventory and audience should we review?")
             st.link_button("See source",x["source"])
             if x.get("bundle"):
                 st.caption("App ID (copy into Analyze): "+x["bundle"])

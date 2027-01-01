@@ -1,5 +1,5 @@
 import re
-from case_actions import offerwall_headline, action_candidates, PROPOSALS, publisher_screen_rule_case, publisher_title_collision, portfolio_metric_scope, portfolio_metric_proposal, footnote_banner_scope
+from case_actions import offerwall_headline, action_candidates, PROPOSALS, publisher_screen_rule_case, publisher_title_collision, portfolio_metric_scope, portfolio_metric_proposal, footnote_banner_scope, explicit_shared_brand_portfolio
 from store_review_reasoning import review_opportunities
 from opportunity_reasoning import current_objectives, compare_opportunities, publisher_no_ads_policy, inventory_adjudication
 
@@ -520,7 +520,9 @@ def assessment(option, identity):
 def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
     if not identity:
         return None
-    evidence=[row for row in evidence if not publisher_title_collision(row,identity)]
+    evidence=[dict(row,exact_app=False,scope=identity.get("publisher") or row.get("scope"))
+              if explicit_shared_brand_portfolio(row,identity) else row
+              for row in evidence if not publisher_title_collision(row,identity)]
     report=appgoblin or {}
     summaries=report.get("summaries",{})
     metrics=summaries.get("summary",{}).get("metrics",{})
@@ -1576,6 +1578,8 @@ def smart_linkedin(option,app,identity,usp):
     else:
         hook=f"I'd love to explore ways to improve ad yield for {app}."
     line=usp["line"]
+    if angle=="Historical separate rewarded-video auction test" and f.get("episodic_audio"):
+        line="If still active, TapMind could test brand, agency and programmatic demand at the same reward and eligibility, protecting listening and paid access."
     if angle=="Historical offerwall diversification" and f.get("episodic_audio"):
         line="If you also have eligible ads separate from offerwalls, TapMind could test extra brand, agency and programmatic demand while protecting listening flow, rewards and paid access."
     if usp["key"]=="Purchase-safe yield" and "protect" in hook:

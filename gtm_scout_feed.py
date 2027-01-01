@@ -269,6 +269,26 @@ def publisher_key(name):
 CONTACTED_KEY="previously_contacted_v1"
 CONTACTED_LABEL="Previously contacted; verify owner/history"
 
+def registration_conflict(c,card,*,app_rows=None):
+    """Current exact registered identity can invalidate earlier evidence.
+
+    A changed store owner or developer domain is not proof that a historical
+    signal transferred to the new owner. Missing registration is not conflict.
+    """
+    ident=card.get("bundle","")
+    known=(apps(c) if app_rows is None else app_rows).get(ident,{}) if ident else {}
+    if not known:return ""
+    owner=publisher_key(card.get("company",""))
+    registered=publisher_key(known.get("company",""))
+    if owner and registered and owner!=registered:
+        return "Registered store publisher differs from the original signal; verify ownership."
+    if card.get("kind") in AUTHORIZATION_KINDS:
+        source_domain=urlsplit(card.get("source","")).hostname
+        domain=known.get("domain","")
+        if source_domain and domain and source_domain!=domain:
+            return "Registered developer website differs from the original authorization domain."
+    return ""
+
 def contacted(c):
     rows=get(c,"aux_attempts",{}).get(CONTACTED_KEY,[])
     # Fail closed on damaged state: do not produce new outreach.

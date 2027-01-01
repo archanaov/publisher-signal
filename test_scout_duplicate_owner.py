@@ -16,6 +16,8 @@ class DuplicateOwner(unittest.TestCase):
         self.old=card(1,company="Portfolio Brand")
         self.new=card(2,company="Example Holdings LLC")
         self.other=card(3,company="Other Developer LLC")
+        # This test isolates shared-domain owner dedup, not stale-domain evidence.
+        self.other.update(source="https://multi.example/app-ads.txt",programmatic_evidence="https://multi.example/app-ads.txt")
         with tab.private_db(self.path) as c:
             feed.put(c,"apps",{self.old["bundle"]:{"company":"Example Holdings Ltd","domain":"multi.example"},
                                self.new["bundle"]:{"company":"Example Holdings LLC","domain":"multi.example"},
