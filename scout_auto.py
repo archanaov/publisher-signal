@@ -10,7 +10,7 @@ from datetime import datetime,timezone
 from urllib.parse import urlsplit,urlunsplit,parse_qs,urlencode
 
 import gtm_scout_feed as feed
-from scout_outreach import audience,draft_plan,plain,upcoming_appointment
+from scout_outreach import audience,draft_plan,plain,upcoming_appointment,authorization_host,target_matches
 STATE="outreach_v1"
 MAX_DAILY=2
 MAX_RECORDS=1500
@@ -74,10 +74,33 @@ def candidate_bundle(c,x,publisher_key):
     # previously registered exact app of the same publisher. Multiple apps
     # are ambiguous; ask the operator which app instead.
     import gtm_scout_core as core
+    domain=authorization_host(x)
     matches=[ident for ident,a in feed.apps(c).items()
              if exact_id(ident) and publisher_key(a.get("company",""))==owner
-             and a.get("ad_evidence") and core.recent(a.get("ad_evidence_at",""))]
+             and a.get("ad_evidence") and core.recent(a.get("ad_evidence_at",""))
+             and (not domain or a.get("domain")==domain)]
     return matches[0] if len(matches)==1 else ""
+
+def registered_choices(c,x,publisher_key):
+    """Show verified exact store/owner choices for a publisher-level card.
+    These are previously registered listings, not proof of current ads or DAU.
+    Never select a sibling automatically just because it has the largest audience.
+    """
+    if x.get("bundle"):return {}
+    import gtm_scout_core as core
+    owner=publisher_key(x.get("company",""))
+    domain=authorization_host(x)
+    if not owner:return {}
+    eligible={}
+    for ident,a in feed.apps(c).items():
+        if (not exact_id(ident) or publisher_key(a.get("company",""))!=owner
+                or not target_matches(ident,{"source":a.get("store","")})
+                or (domain and a.get("domain")!=domain)
+                or feed.prospect_hold(c,a.get("company",""),ident,a.get("domain",""))):continue
+        fresh=bool(a.get("ad_evidence") and core.recent(a.get("ad_evidence_at","")))
+        label=f"{plain(a.get('app'),110) or ident} · {ident} · "+("recent registered ad evidence" if fresh else "ad inventory to verify")
+        eligible[ident]=(fresh,label)
+    return {ident:item[1] for ident,item in sorted(eligible.items(),key=lambda kv:(not kv[1][0],kv[1][1].casefold()))}
 
 def candidate_sort(x):
     return (PRIORITY.get(x.get("kind"),0),x.get("publication_date") or x.get("observed",""),x.get("company",""))

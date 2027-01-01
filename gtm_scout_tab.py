@@ -415,12 +415,23 @@ def render_research(st,x,key,c=None):
     if st.session_state.get("scout_selected_research")!=key:return
     from scout_outreach import audience,draft_plan,recipient_focus,explicit_target,target_matches
     from datetime import date
-    from scout_auto import candidate_bundle
+    from scout_auto import candidate_bundle,registered_choices
     inferred=candidate_bundle(c,x,publisher_key) if c is not None else x.get("bundle","")
     def reset_poc_verification():
         # Verification must apply to the current contact fields and target;
         # editing any one of them invalidates the earlier confirmation.
         st.session_state["scout_poc_verified_"+key]=False
+    choices=registered_choices(c,x,publisher_key) if c is not None else {}
+    if len(choices)>1 or (choices and not inferred):
+        def choose_app():
+            picked=st.session_state.get("scout_registered_choice_"+key)
+            if picked:
+                st.session_state["scout_research_target_"+key]=picked
+                reset_poc_verification()
+        st.selectbox("Pick a previously verified app (or enter another exact store ID below)",
+                     options=[""]+list(choices),format_func=lambda v:choices.get(v,"Select an app…"),
+                     key="scout_registered_choice_"+key,on_change=choose_app)
+        st.caption("Registered store ownership is a clue, not proof of current inventory or audience. Research checks the selected app again.")
     target=st.text_input("App ID or company (verify identity before outreach)",value=inferred or x.get("company",""),max_chars=250,key="scout_research_target_"+key,on_change=reset_poc_verification)
     if c is not None and (feed.prospect_hold(c,company=target,bundle=target,domain=target) or feed.prospect_hold(c,x.get("company",""),x.get("bundle",""))):
         st.info("Already contacted / on hold — verify owner and timing. No draft.")

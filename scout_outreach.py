@@ -38,9 +38,23 @@ def target_matches(target,identity):
     if explicit.startswith("ios:"):return ident.isdigit() and explicit[4:]==identity.get("bundle_id")
     return explicit==ident
 
+def authorization_host(card):
+    """Domain-level seller/app-ads evidence is not portable to another domain."""
+    if card.get("kind") not in {"New publisher-domain authorization","New direct app-ads authorization"} or (card.get("kind")=="New direct app-ads authorization" and card.get("store")):return ""
+    u=urlsplit(card.get("source") or "")
+    return (u.hostname or "") if u.scheme=="https" and u.path=="/app-ads.txt" else ""
+
+def scope_matches(card,identity):
+    domain=authorization_host(card)
+    if not domain:return True
+    return any(urlsplit(x.get("url") or "").scheme=="https"
+               and urlsplit(x.get("url") or "").hostname==domain
+               and str(x.get("role","")).lower() in {"developer website","website","developer site","developer"}
+               for x in identity.get("website_links",[]) if isinstance(x,dict))
+
 def match(card,identity):
     ident=store_id(identity)
-    if not ident or not identity.get("app") or not identity.get("publisher") or identity.get("availability_unverified"):return False
+    if not ident or not identity.get("app") or not identity.get("publisher") or identity.get("availability_unverified") or not scope_matches(card,identity):return False
     bundle=plain(card.get("bundle"))
     from gtm_scout_feed import publisher_key
     owner=publisher_key(card.get("company"))
@@ -65,12 +79,16 @@ def audience(brief,card,dau=None,dau_confirmed=False,dau_date=None):
     revenue=(summary.get("metrics") or {}).get("Estimated monthly ad revenue (USD)")
     # Model-implied ad revenue alone cannot override a contradictory provider
     # ad-support flag. A current official ad disclosure is a separate, stronger signal.
-    official_ads=bool(identity.get("ads_disclosed") or identity.get("website_ads_documented"))
+    from revenue_model import plan_for_identity
+    official_ads=bool((identity.get("ads_disclosed") and identity.get("ad_disclosure_mode") not in {"search preview","search preview only"})
+                      or identity.get("website_ads_documented")
+                      or (identity.get("store_id")==ident and plan_for_identity(identity)))
     modeled_conflict=(summary.get("ad_supported") is False and type(revenue) in (int,float) and revenue>0)
     ad=bool(official_ads or summary.get("ad_supported") is True
             or (not modeled_conflict and type(revenue) in (int,float) and revenue>0))
     rec=brief.get("recommendation") or {}
-    if not exact:status="Hold · verify exact store identity and publisher match"
+    if not scope_matches(card,identity):status="Hold · current store developer website does not match the authorization domain"
+    elif not exact:status="Hold · verify exact store identity and publisher match"
     elif rec.get("hold_outreach"):status="Hold · publisher policy against advertising" if rec.get("hold_reason")=="publisher_policy_no_ads" else "Hold · verified publisher outreach exclusion"
     elif summary.get("market_status")=="REMOVED":status="Hold · listing reported removed"
     elif not official_ads and modeled_conflict:status="Hold · contradictory modeled ad-support evidence; verify current inventory"

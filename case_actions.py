@@ -2,6 +2,11 @@
 import re
 
 PROPOSALS={
+    "Historical regional yield comparison": (
+        "Market-level incremental brand demand",
+        "TapMind could compare regional brand, agency and programmatic demand in one eligible market at unchanged ad frequency.",
+        "Compare net yield per eligible request, fill, creative quality, IAP conversion and retention in markets with confirmed eligible inventory and compatible mediation, keeping country mix, platform, format, frequency and floors fixed.",
+    ),
     "Historical linked-app ad outcome": (
         "Incremental demand without format assumptions",
         "TapMind could compare extra brand, agency and programmatic demand on eligible existing ads without increasing frequency.",
@@ -117,6 +122,38 @@ def action_candidates(case,app):
         hook=f"I read the earlier {app} case on balancing auction growth with creative quality."
         add("Historical quality-controlled auction expansion",hook,
             "The earlier publisher experiment describes reserved demand routes, screened creatives and a measured auction test. The combined interventions do not establish demand-only uplift. The route restriction belongs to the historical strategy, not a verified current agreement. Confirm commercial and creative eligibility before testing incremental demand.",13)
+    # A quantified geographic ad result is about yield, not audience size or
+    # geography of today's users. Require title plus actual executed mediation
+    # and the regional result locally, with no sibling-title inference.
+    brand=re.split(r"[:|–—]|\s+-\s+",app,1)[0].strip()
+    title=r"(?<!\w)"+re.escape(brand)+r"(?!\w)"
+    regional=r"\b(?:rest[- ]of[- ]world|non[- ](?:US|UK|domestic)|outside (?:of )?(?:the )?(?:United States|US|United Kingdom|UK|home market)|international markets?|overseas markets?)\b"
+    metric=r"\b(?:eCPMs?|CPMs?|ad revenue|ARPDAU|ad yield|fill rate)\b"
+    actual=r"\b(?:tested|implemented|adopted|rolled out|introduced|switched to|compared)\b"
+    measured=r"\b(?:grew|rose|increased|boosted|improved|delivered|lifted|achieved|growth|increase|boost)\b"
+    clean_text=re.sub(r"\[([^\]\n]+)\]\(https://[^)]+\)",r"\1",str(case.get("_text","")))
+    clean_text=re.split(r"(?im)^\s*#{0,6}\s*(?:Related resources|Related case studies|Related stories)\s*$",clean_text,maxsplit=1)[0]
+    parts=re.split(r"(?<=[.!?])\s+|[\n\r]+",clean_text)
+    if len(brand)>=4 and case.get("partner_case"):
+        for i,line in enumerate(parts):
+            if not (re.search(title,line,re.I) and re.search(actual,line,re.I)
+                    and re.search(r"\b(?:mediation|bidding|waterfall|ad demand|ad networks?)\b",line,re.I)):
+                continue
+            # Include only the anchor sentence and its immediate outcome.
+            for outcome_line in parts[i:i+2]:
+                if re.search(uncertain,line+" "+outcome_line,re.I) or re.search(unrelated,line+" "+outcome_line,re.I):continue
+                direct=bool(re.search(title,outcome_line,re.I))
+                refers_back=bool(re.match(r"\s*(?:their |the |this )(?:test|experiment|rollout|trial|implementation)\b",outcome_line,re.I))
+                if not (direct or refers_back):continue
+                clauses=re.split(r",|;|\b(?:and|but)\b",outcome_line,flags=re.I)
+                if re.search(measured,outcome_line,re.I) and any(
+                        all(re.search(p,clause,re.I) for p in (regional,metric,r"\d+(?:[.,]\d+)?\s*(?:%|percent)"))
+                        and re.search(r"\b(?:higher|lower|grew|rose|growth|increased?|boost(?:ed)?|improve(?:d|ment)?|lift(?:ed)?|declined?|changed?)\b",clause,re.I)
+                        for clause in clauses):
+                    add("Historical regional yield comparison",f"I read how {app} previously measured different ad-yield outcomes across markets.",
+                        "A title-linked executed mediation test reports a separate quantified regional advertising outcome. This supports a market-level incremental-demand experiment, not a current underperforming geography, traffic share, or attribution of a before-and-after lift to demand alone.",12)
+                    break
+            if any(r[0]=="Historical regional yield comparison" for r in rows):break
     if case.get("outcome_only_scope"):
         add("Historical linked-app ad outcome",f"I saw a published ad-yield result for {app}.",
             "The in-text exact store link verifies the historical measured app, but does not assign the whole publisher's strategy or formats to that app. Avoid a placement or mediation assertion.",2)
