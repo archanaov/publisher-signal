@@ -48,7 +48,7 @@ def match(card,identity):
     # Android-shaped ID matching the iOS bundle name is NOT proof of the
     # same platform inventory. Explicit ios: bundle references can be matched.
     if bundle:return target_matches(bundle,identity) and (not owner or owner==publisher_key(identity.get("publisher")))
-    return bool(norm(card.get("company")) and norm(card.get("company"))==norm(identity.get("publisher")))
+    return bool(owner and owner==publisher_key(identity.get("publisher")))
 def audience(brief,card,dau=None,dau_confirmed=False,dau_date=None):
     identity=brief.get("identity") or {}
     report=brief.get("appgoblin") or {}

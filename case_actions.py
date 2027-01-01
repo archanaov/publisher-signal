@@ -2,6 +2,11 @@
 import re
 
 PROPOSALS={
+    "Historical controlled rewarded auction experiment": (
+        "Incremental rewarded demand with matched control",
+        "If those placements still run, TapMind could test extra brand, agency and programmatic demand without changing rewards or frequency.",
+        "Randomly split eligible traffic between current and additional demand; hold reward, eligibility, floors and frequency fixed. Compare net revenue per eligible request, total revenue including purchases or subscriptions, reward completion, core-task completion and retention; exclude ad-free users and avoid sensitive data targeting.",
+    ),
     "Historical demand concentration experiment": (
         "Independent demand at unchanged ad load",
         "If those interstitial units still run, TapMind could test whether additional brand, agency and programmatic demand reaches buyers your existing sources do not, with the same ad frequency.",
@@ -135,4 +140,13 @@ def action_candidates(case,app):
     # net yield without replicating the previous ad-load increase.
     if p:=passage(r"\b(?:added|integrated|introduced|expanded|diversified)\b[^.!?]{0,100}\b(?:ad networks?|ad sources?|demand sources?)\b",r"\b(?:concentrat\w+|over[- ]dependen\w+|dependen\w+ on (?:a few|few|two))\b",r"\binterstitials?\b",r"\b(?:frequency|timing|placements?)\b",r"\b(?:impressions|ad requests)\b"):
         add("Historical demand concentration experiment",f"I read how {app} previously diversified its interstitial demand.", "The past case combined more networks and ad configuration changes; it cannot isolate demand incrementality or establish present concentration. Test non-overlapping buyers without adding impressions or interruptions.",10)
+    # A randomized auction-vs-waterfall experiment on a previously
+    # optimized rewarded format supports an incremental-demand test, not
+    # an assumption of current mediation or a replication of past uplift.
+    if p:=passage(r"\b(?:tested|trialed|trialled|piloted|experimented with)\b[^.!?]{0,130}\bbidding\b[^.!?]{0,100}\brewarded (?:video|ads?)\b",
+                  r"\b(?:randomly (?:split|assigned|allocated)|randomi[sz]ed|random assignment)\b",
+                  r"\b(?:control group|control arm)\b(?:(?!\b(?:not|never|instead|without|no)\b)[^.!?]){0,120}\bwaterfall\b",
+                  r"\b(?:experimental group|treatment group|test group|experimental arm)\b(?:(?!\b(?:not|never|instead|without|no)\b)[^.!?]){0,120}\bbidding\b",
+                  r"\b(?:rewarded video|rewarded ads?)\b",r"\b(?:ARPDAU|ad revenue|net revenue)\b"):
+        add("Historical controlled rewarded auction experiment",f"I read how {app} previously compared bidding with waterfall on rewarded ads in a controlled test.","The prior comparison isolated auction mechanics on an optimized format. Test incremental demand against today's approved auction while protecting the reward, free-user experience and paid conversion.",12)
     return rows

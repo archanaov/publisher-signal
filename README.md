@@ -11,13 +11,13 @@ Research-first Streamlit workspace for publisher-side ad monetization. Publisher
 1. Enter the Android package ID, numeric iOS App Store ID, `ios:bundle.id`, store URL or publisher name. Exact store IDs are best.
 2. Click **Research**. Leave thorough research on for the most complete bounded search. Efficient mode reduces calls; a partial result is possible.
 3. Read the best opportunity and why it outranks alternatives. Check the evidence and what to validate.
-4. Copy the LinkedIn or email draft. Add an optional known contact and role in the private workspace.
+4. Copy the short LinkedIn or longer email draft. The email includes a concrete test measure when supported; historical evidence does not establish that formats still run. Add an optional known contact and role in the private workspace.
 
 **Find and work a lead**
 
 1. Unlock the private workspace and open **GTM Scout**. Use **Run now** when shared scanning is configured and due; otherwise the UI identifies the required runner.
 2. Select a lead and click **Research**. If it is not yet qualified, verify the exact ad-supported app and audience (confirmed DAU >5,000 or exact recent AppGoblin-estimated MAU >7,000; not interchangeable).
-3. Review the app-specific opportunity and proof, then copy the draft. Use **Mark done** after outreach or put an existing discussion on hold.
+3. Review the app-specific opportunity and proof, then copy the draft. Use **Mark done** after outreach or put an existing discussion on hold; known exact app-to-owner links also prevent duplicate outreach across a publisher’s other apps.
 
 **How to interpret a result**
 

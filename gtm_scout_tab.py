@@ -268,12 +268,26 @@ def lead_id(x):
     return hashlib.sha256(json.dumps(parts,ensure_ascii=True).encode()).hexdigest()
 
 def publisher_key(name):
-    n=re.sub(r"\b(?:inc|llc|ltd|limited|gmbh|corp|corporation|co)\b","",name.lower())
-    return " ".join(re.findall(r"\w+",n))
-def is_completed(c,x):
+    return feed.publisher_key(name)
+
+def completed_scope(c,x):
+    """Exact registered store-to-owner links only; shared domains do not prove shared ownership."""
+    registered=feed.apps(c)
+    def keys(card):
+        owner=publisher_key(card.get("company",""))
+        bundle=card.get("bundle","")
+        # Existing verified watchlist entries tie an exact store ID to its
+        # named owner. Never infer ownership from a website or similar name.
+        known=publisher_key((registered.get(bundle) or {}).get("company",""))
+        return bundle,{v for v in (owner,known) if v}
+    bundle,owners=keys(x)
     for entry in feed.get(c,"completed_leads",{}).values():
-        card=entry["card"]
-        if (x.get("bundle") and x["bundle"]==card.get("bundle")) or (publisher_key(x.get("company","")) and publisher_key(x.get("company",""))==publisher_key(card.get("company",""))):return True
+        prior,prior_owners=keys(entry["card"])
+        if (bundle and bundle==prior) or owners.intersection(prior_owners):return True
+    return False
+
+def is_completed(c,x):
+    if completed_scope(c,x):return True
     domain=(feed.apps(c).get(x.get("bundle","")) or {}).get("domain","")
     if not domain and x.get("source","").endswith("/app-ads.txt"):domain=urlsplit(x["source"]).hostname or ""
     return feed.prospect_hold(c,x.get("company",""),x.get("bundle",""),domain)
@@ -441,8 +455,9 @@ def render_research(st,x,key,c=None):
     if q["dau"] is not None:st.caption(f"Publisher-confirmed DAU: {q['dau']:,} · confirmed {dau_date.isoformat()}")
     if q["mau"] is not None:st.caption(f"Estimated monthly active users: {q['mau']:,.0f} (internal estimate; not DAU)")
     st.caption("Research checked: "+datetime.fromtimestamp(time.time()-(time.monotonic()-record[4]),timezone.utc).date().isoformat()+" (UTC; check date, not metric period)")
-    if c is not None and feed.prospect_hold(c,identity.get("publisher",""),target):
-        st.info("Resolved publisher is already on a private outreach hold — verify owner and timing. No draft.")
+    from scout_outreach import store_id
+    if c is not None and (is_completed(c,dict(company=identity.get("publisher",""),bundle=store_id(identity))) or feed.prospect_hold(c,identity.get("publisher",""),target)):
+        st.info("Resolved app or publisher was already contacted / is on hold — verify owner and timing. No draft.")
         return
     # The same publisher may acquire a fresh signal while a research panel
     # stays open. Use the authoritative feed's related events just as the
@@ -519,7 +534,7 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
     except ValueError:auto_records={}
     def safe_prepared(x):
         prepared=auto_matching(auto_records,x,publisher_key,resolved_bundle=candidate_bundle(c,x,publisher_key),related_signals=draft_signals)
-        if prepared and feed.prospect_hold(c,x.get("company",""),prepared.get("bundle","")):
+        if prepared and is_completed(c,dict(x,bundle=prepared.get("bundle",""))):
             return {"status":"hold","qualification":"Existing relationship / on hold","draft_reason":"Verify owner and timing; no outreach draft."}
         return prepared
     from scout_priority import evaluate
