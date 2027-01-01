@@ -2,6 +2,11 @@
 import re
 
 PROPOSALS={
+    "Historical publisher brand-demand efficiency": (
+        "Distinct brand demand and commercial yield",
+        "If compatible with your current setup, TapMind could test incremental brand, agency and programmatic demand on existing eligible ads while protecting ad-free members and ad operations workload.",
+        "Hold ad frequency, placements, demand eligibility and floor policy constant; compare net revenue per eligible request after fees, fill, overall CPM separately from programmatic eCPM, bid overlap, operational time, playback stability and retention; exclude ad-free entitlements.",
+    ),
     "Historical publisher auction efficiency": (
         "Controlled incremental demand with operational safeguards",
         "If compatible with your current setup, TapMind could test additional brand, agency and programmatic demand on existing eligible placements without adding ad frequency or manual waterfall work.",
@@ -307,6 +312,35 @@ def portfolio_metric_scope(case, identity, *, allow_preview=False):
     borrow action or metric from another sentence."""
     if not case.get("partner_case") or (case.get("read_mode") not in {"page text","article extract"} and not allow_preview):
         return None
+    # Some localized store titles do not match Latin article names. Use only
+    # the exact listing's printed legal developer and self-described product name.
+    # A company-level pre/post comparison remains portfolio evidence, even if
+    # the target product is introduced in the story.
+    legal=identity.get("store_legal_owner","")
+    label=identity.get("store_self_name","")
+    if legal and label and identity.get("store_legal_source")==identity.get("source"):
+        norm=lambda x:re.sub(r"[^a-z0-9]","",x.lower())
+        owner=re.sub(r"(?i)[, .]+(?:co[,. ]+)?(?:ltd|limited|inc|corp|llc)\.?$","",legal).strip()
+        title=str(case.get("title",""))
+        body=str(case.get("_text",""))
+        named_owner=r"(?<!\w)"+re.escape(owner)+r"(?!\w)"
+        introduction=re.search(r"(?m)([A-Z][A-Za-z0-9 &'-]{5,60}),\s+operated by ([A-Z][A-Za-z0-9 &'.-]{2,60}),",body)
+        if len(owner)>=5 and introduction and re.search(named_owner,title,re.I) and re.search(named_owner,introduction[2],re.I) and re.search(r"\b(?:overall|total)\s+CPM\b",body,re.I) and re.search(r"\bprogrammatic\s+eCPM\b",body,re.I):
+            # If a named sister product is the introduction, preserve it as
+            # context only. Do not derive scope from the shared legal owner.
+            if norm(label)!=norm(introduction[1]):return "hold"
+            # Require measured separated denominators plus genuine completed
+            # integration and brand-access/operational evidence, not ambitions.
+            clauses=re.split(r"(?<=[.!?])\s+|;|\n{2,}",re.sub(r"(?m)^\s*#{1,6}\s*","",body))
+            result=bool(re.search(r"(?im)^\s*#{0,6}\s*\d+\s*%\s*#{0,6}\s*(?:overall|total)\s+CPM\b",body)) or any(re.search(r"\b(?:overall|total)\s+CPM\b",x,re.I) and re.search(r"\d+\s*%",x) for x in clauses)
+            programmatic=bool(re.search(r"(?im)^\s*#{0,6}\s*\d+\s*%\s*#{0,6}\s*programmatic\s+eCPM\b",body)) or any(re.search(r"\bprogrammatic\s+eCPM\b",x,re.I) and re.search(r"\d+\s*%",x) for x in clauses)
+            completed=bool(re.search(r"\b(?:integrated|implemented|adopted|tested|rolled out)\b[^.!?]{0,110}\b(?:mediation|auction|SDK)\b|\bSDK\b[^.!?]{0,100}\b(?:integrated|implemented)\b",body,re.I))
+            if (result and programmatic and completed and re.search(r"\b(?:premium|unique)\s+brand (?:spend|demand)\b",body,re.I)
+                    and re.search(r"\b(?:ad monetization|ad operations|workforce|operational workload)\b",body,re.I)
+                    and re.search(r"\b(?:before and after|pre[- ]and post|(?:three|3) weeks|weeks before)\b",body,re.I)
+                    and not re.search(r"\b(?:no increase|did not improve|planned to integrate|not yet integrated)\b",body,re.I) and not any(re.search(r"\b(?:overall|total)\s+CPM\b|\bprogrammatic\s+eCPM\b",x,re.I) and re.search(r"\b(?:decreased|declined|fell|dropped)\b",x,re.I) for x in clauses)):
+                return "Historical publisher brand-demand efficiency"
+            return "hold"
     owner=re.sub(r"(?:[, .]+(?:pte|inc|limited|ltd|llc|corp|gmbh|jsc))\.?$", "",str(identity.get("publisher","")),flags=re.I).strip()
     owner=re.sub(r"(?:[, .]+(?:pte|inc|limited|ltd|llc|corp|gmbh|jsc))\.?$", "",owner,flags=re.I).strip()
     app=re.split(r"\s+[-–—|]\s+|[:™®]",str(identity.get("app","")),maxsplit=1)[0].strip()
@@ -349,7 +383,9 @@ def portfolio_metric_scope(case, identity, *, allow_preview=False):
 def portfolio_metric_proposal(case,identity):
     angle=portfolio_metric_scope(case,identity)
     if angle not in PROPOSALS:return None
-    owner=identity.get("publisher","")
+    owner=identity.get("store_legal_owner") or identity.get("publisher","")
+    if angle=="Historical publisher brand-demand efficiency":
+        return angle,"The earlier partner case reports publisher-level pre/post overall CPM and programmatic eCPM separately. Premium brand demand and workload savings were concurrent; neither causality nor a current title-level result is established.",f"I read about {owner}'s earlier work on premium brand demand and ad-operations efficiency.",PROPOSALS[angle][1]
     hook=(f"I read about {owner}'s earlier work on bidding efficiency." if angle=="Historical publisher auction efficiency" else f"I read about {owner}'s earlier work on opt-in rewards and demand diversification.")
     why="The named app appears in a paid-acquisition or introductory passage, while the seller-side results belong to the studio. Neither historical figures nor mediation are verified for the target app today."
     return angle,why,hook,PROPOSALS[angle][1]

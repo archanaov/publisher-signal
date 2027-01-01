@@ -723,7 +723,8 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
     with st.expander("Previously contacted — verify owner/history"):
         st.caption("Record only a publisher name or exact app ID. No private contact details; new seller changes stay visible for review, not cold outreach.")
         prior=feed.contacted(c)
-        for row in prior:
+        st.caption(f"{len(prior)} private history records. Showing the latest 20; search all records in the review selector below.")
+        for row in reversed(prior[-20:]):
             st.write((row["owner"] or row["bundle"])+(" · "+row["bundle"] if row["owner"] and row["bundle"] else ""))
             st.caption(feed.CONTACTED_LABEL)
         with st.form("scout_history_add"):
@@ -735,6 +736,20 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
                         with c:feed.set_contacted(c,owner,bundle.strip())
                     st.rerun()
                 except ValueError:st.warning("Enter a publisher or valid exact store app ID.")
+        with st.form("scout_history_batch",clear_on_submit=True):
+            raw_ids=st.text_area("Paste previously contacted app IDs (one per line)",key="scout_history_batch_ids",max_chars=250_000,help="Copy only the reviewed app ID column, not an entire contact sheet. Android package IDs or numeric iOS IDs; optional app_id header. No names, emails, links or other fields.")
+            confirmed=st.checkbox("These exact app IDs were previously contacted; suppress new outreach until reviewed.")
+            if st.form_submit_button("Import previous contacts"):
+                if not confirmed:st.warning("Confirm the reviewed IDs before saving.")
+                else:
+                    try:
+                        with change(c,p,shared):
+                            with c:result=feed.import_contacted_ids(c,raw_ids)
+                        st.session_state["scout_history_import_result"]=result
+                        st.rerun()
+                    except ValueError:st.warning("No changes saved. Paste only reviewed exact app IDs (1–5000, within the remaining history limit).")
+        result=st.session_state.pop("scout_history_import_result",None)
+        if result is not None:st.success(f"Saved {result['added']} new app IDs; skipped {result['duplicates']} duplicates.")
         if prior:
             sel=st.selectbox("Review record before clearing",range(len(prior)),format_func=lambda j:(prior[j]["owner"]+" "+prior[j]["bundle"]).strip(),key="scout_history_select")
             if st.button("Clear reviewed previous contact",key="scout_history_clear"):

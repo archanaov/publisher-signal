@@ -38,7 +38,7 @@ class TabTests(unittest.TestCase):
         with patch.dict(os.environ,{"GTM_SCOUT_DB":str(self.p)}),patch.object(core.Net,"raw",side_effect=AssertionError("Network forbidden")):
             at=AppTest.from_string("import streamlit as st\nfrom gtm_scout_tab import render_gtm_scout\nrender_gtm_scout(st)").run(timeout=15)
             self.assertFalse(at.exception)
-            self.assertEqual([e.key for e in at.text_area],["scout_private_hold"])
+            self.assertEqual([e.key for e in at.text_area],["scout_history_batch_ids","scout_private_hold"])
             at.checkbox(key="scout_show_advanced").check().run(timeout=15)
             at.selectbox(key="gtm_scout_kind").select("BA")
             at.text_area(key="gtm_scout_import_text").set_value(BA+record)
@@ -107,6 +107,6 @@ class TabTests(unittest.TestCase):
             self.assertNotIn("scout_research_"+tab.lead_id(media),[x.key for x in at.button])
             with tab.private_db(self.p) as c:
                 self.assertIn("example media",feed.get(c,"suppressed_publishers",[]))
-            self.assertEqual([e.key for e in at.text_area],["scout_private_hold"])
+            self.assertEqual([e.key for e in at.text_area],["scout_history_batch_ids","scout_private_hold"])
 
 if __name__=="__main__":unittest.main()

@@ -846,6 +846,14 @@ class Desk:
                         out["identity"].update(merge_ad_disclosure(out["identity"],{"ads_disclosed":store_badges(row["_text"])["ads_disclosed"],"store_read_mode":row.get("read_mode","search preview")}))
                         out["identity"].setdefault("product_features",{})["child_directed"]=bool(out["identity"].get("product_features",{}).get("child_directed") or flags.get("product_features",{}).get("child_directed"))
                         if not is_ios and row.get("read_mode") in {"page text","article extract"}:
+                            # Only the exact official listing's own description and
+                            # legal developer section can establish a localized alias.
+                            legal=re.search(r"(?im)^\s*#{0,6}\s*About the developer\s*\n\s*([A-Z][A-Za-z0-9 &.,'-]{4,100})\s*$",row["_text"])
+                            about=re.split(r"(?im)^\s*#{0,6}\s*About this (?:app|game)\s*$",row["_text"],maxsplit=1)
+                            primary=re.split(r"(?im)^\s*#{0,6}\s*(?:Ratings and reviews|Data safety|App support|About the developer|More by|Similar apps|Similar games)\s*$",about[1],maxsplit=1)[0] if len(about)==2 else ""
+                            alias=re.search(r"(?m)^\s*([A-Z][A-Za-z0-9 &'-]{5,60}) is a (?:video|live streaming|mobile|gaming|puzzle|music|weather|news) app\b",primary[:1200])
+                            if legal and alias and re.search(r"(?i)\b(?:ltd|limited|inc|corp|llc)\b",legal[1]):
+                                out["identity"].update(store_legal_owner=legal[1].strip(),store_self_name=alias[1].strip(),store_legal_source=out["identity"]["source"])
                             out["identity"]["review_ad_evidence"]=merge_review_evidence(out["identity"].get("review_ad_evidence"),review_evidence(row["_text"],out["identity"]["publisher"],row["url"]))
             ag_metrics=((out.get("appgoblin") or {}).get("summaries",{}).get("summary",{}).get("metrics",{}))
             ag_mau=ag_metrics.get("Estimated monthly active users")
@@ -977,6 +985,11 @@ class Desk:
                 if lane not in out["research_lanes"]:out["research_lanes"].append(lane)
                 try:
                     out["searches"]+=1
+                    localized=out.get("identity") or {}
+                    # Search using the official self-name/legal label without
+                    # treating it as independent exact case attribution.
+                    if localized.get("store_self_name") and localized.get("store_legal_owner") and ("case" in o or "monetization" in o):
+                        queries=list(queries)+[f'"{localized["store_self_name"]}" ad monetization case study',f'"{localized["store_legal_owner"]}" ad yield brand demand']
                     return source_rows(client.search(objective, list(dict.fromkeys(queries))))
                 except RuntimeError as err:
                     out["errors"].append(str(err))

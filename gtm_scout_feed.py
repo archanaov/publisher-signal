@@ -298,12 +298,43 @@ def set_contacted(c,company="",bundle="",remove=None):
     aux[CONTACTED_KEY]=rows
     put(c,"aux_attempts",aux)
 
+def import_contacted_ids(c,raw):
+    """Append operator-reviewed IDs atomically; never infer an owner, fetch, or create a lead."""
+    if not isinstance(raw,str) or len(raw)>250_000:raise ValueError("Previous-contact list too large.")
+    # Accept a copied single spreadsheet column (optionally with an app_id header).
+    values=[v.strip() for v in raw.lstrip("\ufeff").splitlines() if v.strip()]
+    if values and values[0].casefold()=="app_id":values=values[1:]
+    if not 1<=len(values)<=5000:raise ValueError("Paste 1–5000 exact app IDs.")
+    if any(len(v)>250 or not re.fullmatch(r"(?:[0-9]{5,15}|[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)",v) for v in values):
+        raise ValueError("Invalid app ID; paste only reviewed Android package or numeric iOS IDs.")
+    rows=contacted(c)
+    known={x["bundle"] for x in rows if x["bundle"]}
+    new=[]
+    for ident in values:
+        if ident not in known:
+            known.add(ident)
+            new.append({"owner":"","bundle":ident})
+    if len(rows)+len(new)>5000:raise ValueError("Previous-contact history limit reached.")
+    if new:
+        aux=get(c,"aux_attempts",{})
+        aux[CONTACTED_KEY]=rows+new
+        put(c,"aux_attempts",aux)
+    return {"added":len(new),"duplicates":len(values)-len(new)}
+
 def previously_contacted(c,company="",bundle=""):
     registered=apps(c)
     def owners(owner,ident):
         return {v for v in (publisher_key(owner),publisher_key((registered.get(ident) or {}).get("company",""))) if v}
     current=owners(company,bundle)
-    return any((bundle and row["bundle"]==bundle) or current.intersection(owners(row["owner"],row["bundle"])) for row in contacted(c))
+    for row in contacted(c):
+        if bundle and row["bundle"]==bundle:return True
+        if not current:continue
+        # Most batch records are exact IDs without owner information. Avoid
+        # normalizing empty owners or unknown app IDs thousands of times.
+        if row["owner"] and publisher_key(row["owner"]) in current:return True
+        known=registered.get(row["bundle"])
+        if known and publisher_key(known.get("company","")) in current:return True
+    return False
 
 def prospect_hold(c,company="",bundle="",domain=""):
     """Private publisher/ID/domain exclusion. Never store contact details."""
