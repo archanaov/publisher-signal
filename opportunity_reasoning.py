@@ -92,7 +92,8 @@ def current_objectives(case, identity):
 def strategy_family(angle):
     """Compare dissimilar opportunities on the same commercial question."""
     a=angle.casefold()
-    if "quality-controlled auction" in a: return "quality"
+    if "quality-controlled auction" in a or a.startswith("recent ad feedback") and any(x in a for x in ("sound","close","suitability")): return "quality"
+    if a.startswith("recent ad feedback") and "frequency" in a: return "placement"
     if any(k in a for k in ("latency","performance","render-rate","lightweight","sdk")): return "performance"
     if any(k in a for k in ("floor","price floor")): return "floor"
     if any(k in a for k in ("purchase","membership","free-tier","paid","payer","retention","liveops")): return "purchase"
@@ -113,6 +114,8 @@ def opportunity_evidence(option):
         return "Historical exact-app case"
     if option.get("case_hook"):
         return "Historical portfolio case; app scope to check"
+    if option.get("review_hypothesis"):
+        return "Recent exact-store ad feedback (hypothesis)"
     if option.get("joint_hypothesis"):
         return "Modeled trend plus independent review evidence"
     if option.get("level") == "qualification":
@@ -195,6 +198,8 @@ def compare_opportunities(options, selected):
             reason="Both are stated priorities. Start with the selected, more directly testable lever, then compare the other under the same conditions."
         elif selected.get("case_exact_app") and not item.get("case_exact_app"):
             reason="The selected lever has a documented test or action for this exact app; this alternative does not."
+        elif selected.get("review_hypothesis") and not item.get("review_hypothesis"):
+            reason="The selected test follows recent dated app-specific ad feedback. Verify the current concern and compare net yield with the specific UX safeguard; this alternative lacks equally recent supporting feedback."
         elif selected.get("joint_hypothesis") and not item.get("joint_hypothesis"):
             reason="The selected test addresses two converging signals, rather than relying on this alternative alone. Neither establishes a current revenue gap."
         elif evidence.startswith("Previously read") and not chosen_evidence.startswith("Previously read"):

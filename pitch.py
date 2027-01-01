@@ -1,5 +1,6 @@
 import re
 from case_actions import action_candidates, PROPOSALS
+from store_review_reasoning import review_opportunities
 from opportunity_reasoning import current_objectives, compare_opportunities, publisher_no_ads_policy, inventory_adjudication
 
 MARKETS = ("India", "Brazil", "Indonesia", "Japan", "Mexico", "United States", "Latin America", "South Korea", "Saudi Arabia")
@@ -488,6 +489,8 @@ def assessment(option, identity):
         return "Compare "+option["objective"]["metric"]+". Run the comparison "+guard+"."
     if option.get("joint_hypothesis"):
         return "Compare "+option["joint_hypothesis"]["metric"]+". Run the comparison "+guard+"."
+    if option.get("review_hypothesis"):
+        return "Compare "+option["review_hypothesis"]["metric"]+" at unchanged ad frequency and eligibility; confirm the reported concern in current analytics first."
     if option.get("level")=="qualification":
         return "Confirm current ad formats, eligible ad volume and mediation before proposing a test."
     if "health" in angle or "finance" in angle or "brand" in angle:
@@ -921,6 +924,31 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
             options.append(_option(angle,89 if established else 79,signal,
                 f"I noticed {app} focuses on {observed}. Could TapMind help improve yield from {target}, {protection}? Open to a quick 15-minute call?",
                 identity.get("website_feature_source") or base,extra=(base,ag if established else None)))
+    # Public product-level ad feedback supplies a current UX hypothesis
+    # even for new/small apps lacking a case study. A single anonymous
+    # complaint is not adequate: require same-symptom publisher acknowledgment
+    # or multiple distinct recent reviews. Compare yield with the applicable
+    # user-experience safeguard, never prescribe more ad load or blame an SDK.
+    if ad:
+        for review in review_opportunities(identity):
+            acknowledged=review["publisher_acknowledged"]
+            rank=review["priority"]
+            corroborated=False
+            if tr and type(tr.get("actives")) in (int,float) and type(tr.get("ad_rev")) in (int,float):
+                a,r=tr["actives"],tr["ad_rev"]
+                if a>=-.10 and (1+r)/(1+a)-1<=-.20:
+                    rank=min(97,rank+2);corroborated=True
+            why=("The exact public store includes recent ad-related feedback with an explicit same-symptom publisher acknowledgment." if acknowledged else
+                 "The exact public store includes reports of the same ad-related symptom on multiple recent review dates.")
+            why+=" This is not evidence of a widespread, unresolved or SDK-caused defect. Confirm the current symptom and eligible inventory before an incremental demand test."
+            if corroborated:why+=" An independent modeled ad-yield-per-active-user direction also supports measurement, not a causal claim or measured ARPDAU."
+            hook=(f"I saw your team acknowledge feedback about {review['label']} in {app}." if acknowledged else
+                  f"I noticed recent store feedback about {review['label']} in {app}.")
+            opener=hook+f" TapMind could {review['action']}. Open to a quick 15-minute call?"
+            opt=_option("Recent ad feedback: "+review["label"],rank,why,opener,review["source"],extra=(base,ag if corroborated else None))
+            opt["review_hypothesis"]=review
+            opt["review_recency"]=review["latest_date"]
+            options.append(opt)
     if ad and (paid or may_hybrid):
         options.append(_option("Protect purchases while improving ad yield",61,
           "The store discloses ads and in-app purchases." if paid and store_ads else "Purchase features are disclosed or modeled, and AppGoblin indicates advertising; actual ad and purchase revenue mix is unverified.",
@@ -1069,7 +1097,7 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
                 f"The dated source describes a publisher development: {label}. Scope is {'the app' if case.get('exact_app') else 'the publisher'}; current inventory remains unverified.",
                 f"I saw {case['scope']} {label}. If that's still a priority, I'd love to compare how TapMind's additional direct and programmatic demand could improve yield on eligible in-app placements without increasing ad frequency. Open to a 15-minute call?",
                 case["source"],extra=(base,)))
-    ranked=sorted(options,key=lambda o:(o["score"],bool(o.get("case_exact_app")),o.get("case_result_year",0),o.get("strategic_priority",0)),reverse=True)
+    ranked=sorted(options,key=lambda o:(o["score"],bool(o.get("case_exact_app")),o.get("case_result_year",0),o.get("strategic_priority",0),o.get("review_recency","")),reverse=True)
     distinct=[]
     for item in ranked:
         if item["angle"] not in {prior["angle"] for prior in distinct}:
@@ -1093,13 +1121,16 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
     if winner.get("objective"):
         objective=winner["objective"]
         usp_options=[{"key":objective["family"],"score":100,"why":"Matches the publisher’s dated stated objective rather than a generic demand pitch.","line":"TapMind could "+objective["action"]+"."}]
+    elif winner.get("review_hypothesis"):
+        review=winner["review_hypothesis"]
+        usp_options=[{"key":review["capability"],"score":100,"why":"Matches the recent exact-app ad-experience evidence; verify the live concern and current control settings rather than assuming a problem.","line":"TapMind could "+review["action"]+"."}]
     elif winner.get("joint_hypothesis"):
         usp_options=[{"key":"Lightweight demand integration","score":100,"why":"Usage/yield estimates and independently reported review concerns favor an overhead-controlled test, not more ad opportunities.","line":winner["joint_hypothesis"]["action"]}]
     else:
         usp_options=rank_usps(identity,report,winner,recipient_focus)
     winner["selected_usp"]=usp_options[0]
     winner["usp_alternatives"]=usp_options[1:]
-    winner["linkedin_opener"]=winner["opener"] if winner.get("objective") or winner.get("joint_hypothesis") else smart_linkedin(winner,app,identity,usp_options[0])
+    winner["linkedin_opener"]=winner["opener"] if winner.get("objective") or winner.get("joint_hypothesis") or winner.get("review_hypothesis") else smart_linkedin(winner,app,identity,usp_options[0])
     if winner["angle"] in PROPOSALS:
         winner["opener"]=winner["linkedin_opener"]
     elif (winner.get("case_hook") or winner["angle"] in {route[1] for route in product_routes}) and usp_options[0].get("line"):
@@ -1121,7 +1152,8 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
     # Explain the decision internally, rather than expose modeled data in outreach.
     winner["decision"]={
         "selected_angle":winner["angle"],
-        "evidence_strength":("Converging modeled and independent store evidence; hypothesis only" if winner.get("joint_hypothesis") else
+        "evidence_strength":("Current exact-store ad feedback; test hypothesis, not diagnosed defect" if winner.get("review_hypothesis") else
+            "Converging modeled and independent store evidence; hypothesis only" if winner.get("joint_hypothesis") else
             "Current dated exact-app objective" if winner.get("objective") else
             "Previously read historical evidence; current read unavailable" if winner.get("cached_historical_case") else
             "Read exact-app historical evidence" if winner.get("case_exact_app") else
@@ -1132,7 +1164,7 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
         "validation":assessment(winner,identity),
         "runner_up":distinct[1]["angle"] if len(distinct)>1 else None,
         "competing_strategies":compare_opportunities(distinct,winner),
-        "test_action":winner.get("objective",{}).get("action") or winner.get("joint_hypothesis",{}).get("action") or usp_options[0].get("line"),
+        "test_action":winner.get("objective",{}).get("action") or winner.get("joint_hypothesis",{}).get("action") or winner.get("review_hypothesis",{}).get("action") or usp_options[0].get("line"),
         "current_problem":winner.get("objective",{}).get("problem"),
     }
     if adjudication["negative_model"] and adjudication["direct_official_positive"]:

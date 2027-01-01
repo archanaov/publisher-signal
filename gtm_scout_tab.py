@@ -97,6 +97,20 @@ def validate_state(k,d):
     if k=="cards":
         if len(d)>1500 or any(not isinstance(x,dict) or not all(y in x for y in ("kind","company","source","observed")) for x in d):raise ValueError("Invalid card list")
         for x in d:feed.public_url(x["source"])
+    if re.fullmatch(r"jobs:[A-Za-z0-9_-]{1,75}",k) and d.get("version")==2:
+        if (set(d)!={"version","company","company_host","rows","missing"}
+                or not isinstance(d["company"],str) or not 0<len(d["company"])<=250 or not feed.valid_domain(d["company_host"])
+                or not isinstance(d["rows"],dict) or len(d["rows"])>3000
+                or not isinstance(d["missing"],dict) or len(d["missing"])>1500):
+            raise ValueError("Invalid hiring snapshot")
+        for ident,row in d["rows"].items():
+            if not re.fullmatch(r"[1-9][0-9]*",ident) or not isinstance(row,dict) or set(row)!={"title","source","updated"} or not feed.publisher_ad_role(row["title"]):
+                raise ValueError("Invalid hiring row")
+            feed.public_url(row["source"])
+            try:datetime.fromisoformat(row["updated"])
+            except (TypeError,ValueError):raise ValueError("Invalid hiring update date")
+        for ident,count in d["missing"].items():
+            if not re.fullmatch(r"[1-9][0-9]*",ident) or type(count) is not int or count not in (1,2):raise ValueError("Invalid hiring closure counter")
     if k.startswith("feed:"):
         if not isinstance(d.get("rows"),dict) or len(d["rows"])>feed.MAX_ROWS:raise ValueError("Invalid seller snapshot")
         for field,maximum in (("rows",feed.MAX_ROWS),("pending",feed.MAX_ROWS),("absent",feed.MAX_ABSENT_HISTORY),("pending_joins",1000)):
@@ -138,12 +152,18 @@ def restore(c,blob):
                     else:
                         d=json.loads(row[-1])
                         if t=='scout_state':
-                            validate_state(row[0],d)
+                            if re.fullmatch(r"jobs:[A-Za-z0-9_-]{1,75}:missing",row[0]):
+                                if not isinstance(d,dict) or any(not re.fullmatch(r"[1-9][0-9]*",k) or type(v) is not int or v not in (1,2) for k,v in d.items()):raise ValueError("Invalid legacy hiring closure state")
+                            else:validate_state(row[0],d)
                             continue
                         if not isinstance(d,dict):raise ValueError("Invalid checkpoint data")
                         if t=='runs' and not all(k in d for k in ('apps','errors','files','boards','at')):raise ValueError("Invalid scan record")
                         if t!='runs' and not re.fullmatch(r'\d{5,12}',row[0]):raise ValueError("Invalid store ID")
             for t,items in rows.items():
+                if t=="scout_state":
+                    # Legacy board counters lacked an owner-bound snapshot;
+                    # re-establish them only after valid subsequent reads.
+                    items=[row for row in items if not re.fullmatch(r"jobs:[A-Za-z0-9_-]{1,75}:missing",row[0])]
                 c.executemany("INSERT INTO "+t+" VALUES("+",".join("?" for _ in TABLES[t])+")",items)
             # Verify restored data can be rendered before the transaction commits.
             core.records(c,latest(c))
@@ -228,11 +248,15 @@ def lead_view(x):
         if start:
             signal+=f" Announced start: {start} (verify actual start)."
             contact=f"{person} — incoming {role}; confirm they have started."
+        elif x.get("effective_uncertain")=="yes":
+            signal+=" Start date not established."
+            contact=f"{person} — incoming {role}; confirm they have started."
         if x.get("scope"):signal+=" "+x["scope"]
         pitch=x.get("outreach_angle") or "Ask about their monetization priorities and where additional brand, agency and programmatic demand could improve ad yield."
         priority="Upcoming / unconfirmed appointment" if feed.appointment_pending(x) else "High · Named appointment"
     elif "opening" in kind:
         signal=f"Recruiting for {role}; no hire identified."
+        if x.get("source_updated_at"):signal+=" Posting updated "+x["source_updated_at"][:10]+" (not a hiring start date)."
         pitch="Ask the existing monetization team whether they are expanding demand partnerships or improving fill and eCPMs."
         priority="Hiring · Find contact"
     elif kind in {"New exact app-domain authorization","New publisher-domain authorization"}:
@@ -720,6 +744,7 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
                 j,n=json.loads(jobs),json.loads(news)
                 cs=list(dict.fromkeys(x.strip().lower() for x in countries.split(",") if x.strip()))
                 if not isinstance(j,list) or not isinstance(n,list) or len(j)>20 or len(n)>20 or len(cs)>3 or any(not re.fullmatch("[a-z]{2}",x) for x in cs):raise ValueError("Source limit")
+                if len({x["token"] for x in j})!=len(j):raise ValueError("Duplicate board token")
                 for x in j:
                     feed.public_url(x["company_url"])
                     if not re.fullmatch(r"[A-Za-z0-9_-]{1,75}",x["token"]) or not x["company"]:raise ValueError("Board")

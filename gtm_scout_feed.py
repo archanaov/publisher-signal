@@ -40,6 +40,14 @@ ROLE_RE=re.compile(r"\b(?:ad[ -]?(?:ops|operations)|moneti[sz]ation|programmatic
 
 AD_ROLE_RE=re.compile(r"\b(?:ad[ -]?(?:ops|operations|moneti[sz]ation|mediation|tech|sales|revenue|yield)|advertising[ -]+(?:moneti[sz]ation|operations|technology|sales|revenue)|programmatic|yield management|header bidding|advanced advertising)\b",re.I)
 
+# Hiring must concern publisher ad monetization. Buyer-side acquisition,
+# recruitment and ad-tech recruiting titles are not publisher prospects.
+BUYER_ROLE_RE=re.compile(r"\b(?:media buy(?:er|ing)|programmatic buy(?:er|ing)|programmatic trader|demand[ -]side|paid (?:media|search|social|acquisition)|user acquisition|talent acquisition|recruit(?:er|ing|ment)|human resources)\b",re.I)
+def publisher_ad_role(title):
+    return bool(AD_ROLE_RE.search(str(title or "")) and not BUYER_ROLE_RE.search(str(title or "")))
+
+JOB_OPENINGS={"Current relevant opening (first seen)","New relevant opening (first seen)"}
+
 def stamp(t=None):return datetime.fromtimestamp(time.time() if t is None else t,timezone.utc).isoformat(timespec="seconds")
 def valid_domain(d):
     return isinstance(d,str) and ascii_host(d)==d and core.host("https://"+d)==d
@@ -178,8 +186,9 @@ def retire_authorizations(c,source,rows,observed,*,seller=False):
 
 def append_cards(c,new):
     def identity(x):
-        kind="job opening" if x["kind"] in {"Current relevant opening (first seen)","New relevant opening (first seen)"} else x["kind"]
-        return (kind,x["source"],x.get("event",""),x.get("bundle",""))
+        kind="job opening" if x["kind"] in JOB_OPENINGS else x["kind"]
+        # A reassigned board token cannot merge unrelated publishers.
+        return (kind,x["source"],x.get("event",""),x.get("bundle",""),publisher_key(x.get("company")) if kind=="job opening" else "")
     old=cards(c);keys={identity(x):x for x in old}
     for x in new:
         k=identity(x)
@@ -193,10 +202,18 @@ def append_cards(c,new):
             if retired and retired>prior:
                 keys[k]["authorization_superseded_at"]=retired
                 keys[k]["authorization_superseded_reason"]=x.get("authorization_superseded_reason","Comparable authorization changed.")
-        elif x["kind"] in {"Current relevant opening (first seen)","New relevant opening (first seen)"}:
-            # A newer authoritative export can carry closure or reopening for the same card.
-            if x.get("closed_observed"):keys[k]["closed_observed"]=x["closed_observed"]
-            else:keys[k].pop("closed_observed",None)
+        elif x["kind"] in JOB_OPENINGS:
+            # Reopen only after a newer valid board check. Legacy packets
+            # may carry a closure but cannot undo a dated newer observation.
+            prior=keys[k]
+            checked=x.get("board_checked_at","")
+            if checked and checked>prior.get("board_checked_at",""):
+                for field in ("board_checked_at","source_updated_at","role"):
+                    if x.get(field):prior[field]=x[field]
+                if x.get("closed_observed"):prior["closed_observed"]=x["closed_observed"]
+                else:prior.pop("closed_observed",None)
+            elif not prior.get("board_checked_at") and x.get("closed_observed","")>prior.get("closed_observed",""):
+                prior["closed_observed"]=x["closed_observed"]
     put(c,"cards",old[-1500:])
 def apps(c):
     return get(c,"apps",{})
@@ -407,8 +424,8 @@ def actionable(card):
                     and card.get("relationship") in {"DIRECT","RESELLER"} and card.get("scope"))
     if kind in {"Observed chart rise","Verified recent release","Recent verified release"}:
         return bool(card.get("bundle") and card.get("programmatic_evidence"))
-    if kind in {"Current relevant opening (first seen)","New relevant opening (first seen)"}:
-        return bool(card.get("ownership_source") and ROLE_RE.search(card.get("role","")))
+    if kind in JOB_OPENINGS:
+        return bool(card.get("ownership_source") and publisher_ad_role(card.get("role","")))
     if kind=="Official dated monetization appointment":
         return bool(card.get("person") and card.get("publication_date") and ROLE_RE.search(card.get("role","")))
     if kind=="Verified app discovery":
@@ -487,60 +504,92 @@ def check_chart(c,net,country="in",clock=None):
     return "baseline" if not old else "compared"
 
 def check_jobs(c,net,board,clock=None):
-    """A reviewed first-party company careers page and its exact linked board.
-    Do not treat a job posting as a named employee."""
+    """A reviewed first-party careers page and its exact public linked board.
+    Store comparison history inside the already allowed jobs:<token> key;
+    the former jobs:<token>:missing key could not be persisted by the shared
+    checkpoint authority. Job postings never identify a hired individual."""
+    from html.parser import HTMLParser
     t=time.time() if clock is None else clock
     token=board.get("token","")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,75}",token) or not board.get("approved") or not board.get("company"):raise ValueError("Reviewed company board required")
     company_url=public_url(board["company_url"])
+    company=publisher_key(board["company"]);company_host=urlsplit(company_url).hostname
     key="jobs:"+token;attempts=get(c,"aux_attempts",{})
     if t-attempts.get(key,0)<DAY:return "not due"
     attempts[key]=t;put(c,"aux_attempts",attempts);c.commit()
     careers=net.get(company_url)
-    # Require exact board link in the live official company page before querying board.
-    if not re.search(r"https://(?:boards|job-boards)(?:\.eu)?\.greenhouse\.io/"+re.escape(token)+r"(?=[/\s\"'<]|$)",careers):
-        raise ValueError("Company page did not corroborate this board link")
+    allowed_hosts={"boards.greenhouse.io","job-boards.greenhouse.io","job-boards.eu.greenhouse.io","boards.eu.greenhouse.io"}
+    class BoardLink(HTMLParser):
+        def __init__(self):super().__init__();self.found=False;self.skip=0;self.restricted=False
+        def handle_starttag(self,tag,attrs):
+            a=dict(attrs)
+            if tag=="meta" and a.get("name","").lower() in {"robots","tapmindscout"} and re.search(r"\b(?:noai|noarchive)\b",a.get("content",""),re.I):self.restricted=True
+            if tag in {"script","style","noscript"}:self.skip+=1
+            if tag!="a" or self.skip:return
+            try:h=urlsplit(public_url(a.get("href","")))
+            except (TypeError,ValueError):return
+            if h.hostname in allowed_hosts and re.fullmatch(r"/"+re.escape(token)+r"(?:/.*)?",h.path):self.found=True
+        def handle_endtag(self,tag):
+            if tag in {"script","style","noscript"}:self.skip=max(0,self.skip-1)
+    parser=BoardLink();parser.feed(careers)
+    if not parser.found or parser.restricted:raise ValueError("Company page did not corroborate this permitted board link")
     u="https://boards-api.greenhouse.io/v1/boards/"+token+"/jobs"
     data=json.loads(net.get(u))
     if not isinstance(data.get("jobs"),list):raise ValueError("Incomplete job listing")
     total=(data.get("meta") or {}).get("total")
     if total is not None and (type(total) is not int or total!=len(data["jobs"])):
         raise ValueError("Paginated or incomplete board; previous baseline retained")
-    if any(not isinstance(j,dict) or type(j.get("id")) is not int or not isinstance(j.get("title"),str) or not j.get("title") or not isinstance(j.get("absolute_url"),str) or not isinstance(j.get("updated_at"),str) for j in data["jobs"]):
+    if any(not isinstance(j,dict) or type(j.get("id")) is not int or j["id"]<1 or not isinstance(j.get("title"),str) or not j.get("title") or not isinstance(j.get("absolute_url"),str) or not isinstance(j.get("updated_at"),str) for j in data["jobs"]):
         raise ValueError("Incomplete job entry; previous baseline retained")
     if len({j["id"] for j in data["jobs"]})!=len(data["jobs"]):
         raise ValueError("Duplicate job IDs; previous baseline retained")
     current={}
     for j in data["jobs"]:
-        if not AD_ROLE_RE.search(j.get("title","")):continue
+        if not publisher_ad_role(j["title"]):continue
         url=public_url(j["absolute_url"])
         path=urlsplit(url).path
-        if not re.fullmatch(r"/"+re.escape(token)+r"/jobs/"+str(j["id"])+r"/?",path) or urlsplit(url).hostname not in ("boards.greenhouse.io","job-boards.greenhouse.io","job-boards.eu.greenhouse.io"):continue
-        current[str(j["id"])]=dict(title=j["title"],source=url,updated=j["updated_at"][:10])
-    old=get(c,key,None)
-    if old is None: # first sight, not newly created posting
-        new=[(i,x,"Current relevant opening (first seen)") for i,x in current.items() if core.recent(x["updated"])]
-    else:new=[(i,x,"New relevant opening (first seen)") for i,x in current.items() if i not in old]
-    # Only rows associated with this reviewed board; other manual/job cards remain untouched.
-    missing_key=key+":missing"
-    prior_missing=get(c,missing_key,{})
-    next_missing={i:n+1 for i,n in prior_missing.items() if i not in current}
-    if old is not None:
-        next_missing.update({i:1 for i in old if i not in current and i not in next_missing})
+        if not re.fullmatch(r"/"+re.escape(token)+r"/jobs/"+str(j["id"])+r"/?",path) or urlsplit(url).hostname not in allowed_hosts:
+            raise ValueError("Relevant opening is not an exact public board link; baseline retained")
+        try:updated=datetime.fromisoformat(j["updated_at"].replace("Z","+00:00")).date().isoformat()
+        except (ValueError,TypeError):raise ValueError("Invalid posting update timestamp; baseline retained")
+        if updated>stamp(t)[:10] and updated>core.now()[:10]:raise ValueError("Future posting update timestamp; baseline retained")
+        current[str(j["id"])]=dict(title=j["title"][:250],source=url,updated=updated)
+    if len(current)>3000:raise ValueError("Relevant job count exceeds bounded snapshot")
+    prior=get(c,key,{})
+    # Legacy or reassigned token: no previous owner-verified comparison.
+    same=prior.get("version")==2 and prior.get("company")==company and prior.get("company_host")==company_host
+    old=prior["rows"] if same else {}
+    prior_missing=prior["missing"] if same else {}
+    # A new identifier observed in a later board read can still be an old
+    # listing. Use the actual update timestamp as freshness, not as its
+    # publication date, and do not claim the position was just created.
+    new=[(i,x,"New relevant opening (first seen)" if same else "Current relevant opening (first seen)") for i,x in current.items()
+         if i not in old and core.recent(x["updated"])]
+    next_missing={}
+    checked_at=stamp(t)
     changed_cards=cards(c)
     for x in changed_cards:
-        if x.get("company")!=board["company"] or x.get("kind") not in {"Current relevant opening (first seen)","New relevant opening (first seen)"}:continue
+        if publisher_key(x.get("company"))!=company or x.get("kind") not in JOB_OPENINGS:continue
+        if urlsplit(x.get("ownership_source","")).hostname!=company_host:continue
         i=x.get("event","")
         if not re.fullmatch(r"/"+re.escape(token)+r"/jobs/"+re.escape(i)+r"/?",urlsplit(x.get("source","")).path):continue
-        if i in current:x.pop("closed_observed",None)
+        x["board_checked_at"]=checked_at
+        if i in current:
+            x.pop("closed_observed",None)
+            x.update(role=current[i]["title"],source_updated_at=current[i]["updated"])
         else:
-            next_missing.setdefault(i,1)
-            if next_missing[i]>=2:x["closed_observed"]=stamp(t)
-    put(c,"cards",changed_cards)
-    put(c,missing_key,{i:min(n,2) for i,n in next_missing.items()})
-    append_cards(c,[make_card(kind,board["company"],board["company"],x["source"],stamp(t),event=i,role=x["title"],reason="Official recruiting evidence; open role, not an employee or confirmed monetization change.",ownership_source=company_url) for i,x,kind in new])
-    put(c,key,current);c.commit()
-    return "baseline" if old is None else "compared"
+            next_missing[i]=min(prior_missing.get(i,0)+1,2)
+            if next_missing[i]>=2:x.setdefault("closed_observed",checked_at)
+    with c:
+        put(c,"cards",changed_cards)
+        append_cards(c,[make_card(kind,board["company"],board["company"],x["source"],checked_at,event=i,role=x["title"],
+                                  source_updated_at=x["updated"],board_checked_at=checked_at,
+                                  reason="Official recruiting evidence; open role, not an employee or confirmed monetization change.",
+                                  ownership_source=company_url) for i,x,kind in new])
+        put(c,key,{"version":2,"company":company,"company_host":company_host,"rows":current,"missing":next_missing})
+        # Legacy local snapshots wrote this separate, unsupported key.
+        c.execute("delete from scout_state where k=?",(key+":missing",))
+    return "compared" if same else "baseline"
 
 def appointment(body,title,company):
     """Require a named role explicitly announced; title must also name the person."""
@@ -550,27 +599,64 @@ def appointment(body,title,company):
                     r"\b(?P<name>"+person+r")\s+(?i:joins|joined)\s+"+re.escape(company)+r"\s+(?i:as)\s+(?P<role>"+role+r")\b"):
         for m in re.finditer(pattern,body):
             name,designation=m["name"],m["role"]
-            if name.casefold() not in title.casefold():continue
+            if name.casefold() not in title.casefold() or BUYER_ROLE_RE.search(designation):continue
+            if not publisher_ad_role(designation):
+                # Bare monetization titles can refer to subscriptions, IAP
+                # or payment products. Only accept an explicit responsibility
+                # for advertising in the same appointment clause or a
+                # named adjacent remit; unrelated ad revenue elsewhere isn't enough.
+                local=re.split(r"[.!?]\s+|[\r\n]+",body[m.end():],maxsplit=1)[0][:180]
+                if re.search(r"\b(?:not|never|no responsibility for)\b",local,re.I):continue
+                if not re.search(r"\b(?:lead|oversee|manage|responsible for|focused on)\b[^.!?]{0,90}?\b(?:ad(?:vertising)? (?:moneti[sz]ation|operations|revenue|sales|technology|yield)|programmatic advertising)\b",local,re.I):
+                    remit=r"\b(?:"+re.escape(name)+"|"+re.escape(name.split()[0])+r")\b[^.!?]{0,90}?\b(?:lead|oversee|manage|responsible for|head)\b[^.!?]{0,90}?\b(?:ad(?:vertising)? (?:moneti[sz]ation|operations|revenue|sales|technology|yield)|programmatic advertising)\b"
+                    if not re.search(remit,body,re.I):continue
             return name,designation
     return None
 
 def appointment_start_precision(body,name,publication_date):
-    """Retain exact day when explicitly announced; otherwise only month."""
+    """Retain exact dates only when directly tied to the named appointment.
+    The article can announce a date in a separate 'the appointment' sentence."""
     months="January February March April May June July August September October November December".split()
-    for anchor in (name,name.split()[0]):
-        for m in re.finditer(r"\b"+re.escape(anchor)+r"\b[^.!?]{0,100}?(?:will\s+(?:join|return|start|take up|assume)|is set to\s+(?:join|return|start|take up)|effective)\b[^.!?]{0,90}?\b(?:(\d{1,2})(?:st|nd|rd|th)?\s+)?("+"|".join(months)+r")\b(?:\s+(\d{1,2})(?:st|nd|rd|th)?(?!\d))?(?:,?\s+(\d{4}|next year))?",body,re.I):
-            try:pub=datetime.fromisoformat(publication_date)
-            except ValueError:return ""
+    anchors=(re.escape(name),re.escape(name.split()[0]),r"(?i:the appointment|this appointment)")
+    marker=r"(?:will\s+(?:join|return|start|take up|assume|begin)|is set to\s+(?:join|return|start|take up|assume|begin)|takes? effect|(?:will be )?effective)"
+    found=set()
+    try:pub=datetime.fromisoformat(publication_date)
+    except (ValueError,TypeError):return ""
+    for anchor in anchors:
+        stem=r"\b"+anchor+r"\b[^.!?]{0,100}?"+marker+r"\b"
+        for m in re.finditer(stem+r"[^.!?]{0,90}?\b(\d{4}-\d{2}-\d{2})\b",body,re.I):
+            try:
+                day=datetime.fromisoformat(m[1]).date()
+                if day>=pub.date():found.add(day.isoformat())
+            except ValueError:pass
+        for m in re.finditer(stem+r"[^.!?]{0,90}?\b(?:(\d{1,2})(?:st|nd|rd|th)?\s+)?("+"|".join(months)+r")\b(?:\s+(\d{1,2})(?:st|nd|rd|th)?(?!\d))?(?:,?\s+(\d{4}|next year))?",body,re.I):
             month=next(i+1 for i,x in enumerate(months) if x.lower()==m[2].lower())
             year=pub.year if month>=pub.month else pub.year+1
             if m[4]:year=pub.year+1 if m[4].lower()=="next year" else int(m[4])
             if (year,month)<(pub.year,pub.month):continue
             day=m[1] or m[3]
             if day and not (m[1] and m[3]):
-                try:return datetime(year,month,int(day)).date().isoformat()
-                except ValueError:pass
-            return f"{year:04d}-{month:02d}"
-    return ""
+                try:
+                    exact=datetime(year,month,int(day)).date()
+                    if exact>=pub.date():found.add(exact.isoformat())
+                    continue
+                except ValueError:continue
+            found.add(f"{year:04d}-{month:02d}")
+    # Same month plus a precise day is not a conflict; incompatible dates
+    # remain unknown rather than choosing the earlier one.
+    precise={x for x in found if len(x)==10}
+    if len(precise)==1 and all(x[:7]==next(iter(precise))[:7] for x in found):return next(iter(precise))
+    return next(iter(found)) if len(found)==1 else ""
+
+def uncertain_appointment_start(body,name,start):
+    """An announced future transition without a parseable date stays on hold."""
+    if start:return False
+    anchors=r"(?:"+re.escape(name)+"|"+re.escape(name.split()[0])+r"|the appointment|this appointment|he|she|they)"
+    for m in re.finditer(r"\b"+anchors+r"\b[^.!?]{0,100}?\b(?:will\s+(?:join|return|start|take up|assume|begin)|is set to\s+(?:join|return|start|take up|assume|begin)|takes? effect|effective|(?:join|assume|start)(?:s|ing)? the role)\b[^.!?]{0,90}",body,re.I):
+        if not re.search(r"\b(?:effective immediately|with immediate effect|effective today)\b",m.group(0),re.I):return True
+    # Pronoun-only future transition after a named official appointment:
+    # treat this conservatively as uncertain, not a verified effective date.
+    return bool(re.search(r"\b(?:he|she|they) will (?:join|assume|take up|start|begin) (?:the |his |her |their )?(?:role|position|duties)\b",body,re.I))
 
 def appointment_start(body,name,publication_date):
     return appointment_start_precision(body,name,publication_date)[:7]
@@ -579,6 +665,7 @@ def appointment_pending(card,today=None):
     """Month-only announcements in the current month are still uncertain."""
     from datetime import date
     if card.get("kind")!="Official dated monetization appointment":return False
+    if card.get("effective_uncertain")=="yes":return True
     today=today or date.today()
     month=card.get("effective_month","")
     exact=card.get("effective_date","")
@@ -626,31 +713,26 @@ def check_news(c,net,watch,clock=None):
     items=root.findall("./channel/item") or root.findall("{http://www.w3.org/2005/Atom}entry")
     if not items:raise ValueError("No comparable news feed articles")
     seen=set(get(c,key,[]));new_seen=seen.copy();events=[];reads=0;failures=0
-    class Body(HTMLParser):
-        def __init__(self):super().__init__();self.parts=[];self.skip=0
-        def handle_starttag(self,tag,attrs):
-            if tag in {"script","style","nav","footer"}:self.skip+=1
-        def handle_endtag(self,tag):
-            if tag in {"script","style","nav","footer"}:self.skip=max(0,self.skip-1)
-        def handle_data(self,data):
-            if not self.skip:self.parts.append(data)
     def field(item,name):
         x=item.find(name)
         if x is None:x=item.find("{http://www.w3.org/2005/Atom}"+name)
         return "" if x is None else (x.text or x.attrib.get("href") or "")
     for item in items[:60]:
-        link=field(item,"link");title=field(item,"title");dated=field(item,"pubDate") or field(item,"published") or field(item,"updated")
+        link=field(item,"link");title=field(item,"title");dated=field(item,"pubDate") or field(item,"published")
         if not dated or not title or not link:continue
         try:
             try:day=email.utils.parsedate_to_datetime(dated).date().isoformat()
             except (ValueError,TypeError):day=datetime.fromisoformat(dated.replace("Z","+00:00")).date().isoformat()
             if not core.recent(day) or urlsplit(public_url(link)).hostname!=h or link in seen:continue
         except (ValueError,TypeError):continue
-        if not re.search(r"\b(?:monetization|monetisation|ad revenue|advertising|programmatic|partnership|appointed|joins|launch(?:es|ed)?|funding|quarterly)\b",title,re.I):continue
+        if not re.search(r"\b(?:monetization|monetisation|ad revenue|advertising|programmatic|partnership|appoint(?:s|ed|ment)?|names|named|promot(?:es|ed|ion)|join(?:s|ed)|launch(?:es|ed)?|funding|quarterly)\b",title,re.I):continue
         if reads>=3:break
         reads+=1
         try:
-            parser=Body();parser.feed(net.get(link));body=" ".join(parser.parts)
+            from scout_discovery import Body as ArticleBody
+            parser=ArticleBody();parser.feed(net.get(link))
+            if parser.restricted:raise ValueError("Article restrictions")
+            body=" ".join(parser.content()[0].split())
         except (OSError,ValueError):
             failures+=1
             break  # same host; honor stop/cooldown, no more article attempts
@@ -668,7 +750,8 @@ def check_news(c,net,watch,clock=None):
         if appointed:
             name,designation=appointed
             start=appointment_start_precision(body,name,day)
-            events.append(make_card("Official dated monetization appointment",company,company,link,stamp(t),event=day,role=designation,person=name,reason=f"Official announcement dated {day}; verify actual start and current role before contacting.",publication_date=day,effective_month=start[:7],effective_date=start if len(start)==10 else ""))
+            uncertain=uncertain_appointment_start(body,name,start)
+            events.append(make_card("Official dated monetization appointment",company,company,link,stamp(t),event=day,role=designation,person=name,reason=f"Official announcement dated {day}; verify actual start and current role before contacting.",publication_date=day,effective_month=start[:7],effective_date=start if len(start)==10 else "",effective_uncertain="yes" if uncertain else ""))
         else:
             if re.search(r"\b(?:appointed|appoints|promoted|promotes|joins|joined|appointment of)\b",title,re.I):continue
             facts=re.split(r"(?<=[.!?])\s+|[\r\n]+",body)
