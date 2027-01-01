@@ -216,14 +216,14 @@ def lead_view(x):
     role=x.get("role") or "Ad monetization lead"
     contact=f"{person} — {role} (check current role)" if person else "Find the current ad monetization lead"
     if kind=="Official dated monetization appointment":
-        start=x.get("effective_month","")
+        start=x.get("effective_date") or x.get("effective_month","")
         signal=f"{person} announced as {role} ({x.get('publication_date','')})."
         if start:
             signal+=f" Announced start: {start} (verify actual start)."
             contact=f"{person} — incoming {role}; confirm they have started."
         if x.get("scope"):signal+=" "+x["scope"]
         pitch=x.get("outreach_angle") or "Ask about their monetization priorities and where additional brand, agency and programmatic demand could improve ad yield."
-        priority="Upcoming appointment" if start and start>core.now()[:7] else "High · Named appointment"
+        priority="Upcoming / unconfirmed appointment" if feed.appointment_pending(x) else "High · Named appointment"
     elif "opening" in kind:
         signal=f"Recruiting for {role}; no hire identified."
         pitch="Ask the existing monetization team whether they are expanding demand partnerships or improving fill and eCPMs."
@@ -438,8 +438,9 @@ def render_research(st,x,key,c=None):
         return
     q=audience(r,x,int(dau),dau_confirmed and bool(exact_target),dau_date)
     st.write("**Audience qualification:** "+q["status"])
-    if q["dau"] is not None:st.caption(f"Publisher-confirmed DAU: {q['dau']:,}")
+    if q["dau"] is not None:st.caption(f"Publisher-confirmed DAU: {q['dau']:,} · confirmed {dau_date.isoformat()}")
     if q["mau"] is not None:st.caption(f"Estimated monthly active users: {q['mau']:,.0f} (internal estimate; not DAU)")
+    st.caption("Research checked: "+datetime.fromtimestamp(time.time()-(time.monotonic()-record[4]),timezone.utc).date().isoformat()+" (UTC; check date, not metric period)")
     if c is not None and feed.prospect_hold(c,identity.get("publisher",""),target):
         st.info("Resolved publisher is already on a private outreach hold — verify owner and timing. No draft.")
         return
@@ -459,8 +460,12 @@ def render_research(st,x,key,c=None):
         related=tuple(feed.cards(c)+feed.legacy_cards(c))
         status=matching({"manual":old},scope,publisher_key,now=current,related_signals=related)
         if status is None or status.get("status")!="ready":
-            st.info("New or changed Scout evidence needs a fresh review. No prior draft is ready. "
-                    "If a cached result is shown, wait for its 15-minute cache to expire before using Research again.")
+            from scout_outreach import upcoming_appointment
+            if upcoming_appointment(x):
+                st.info("No prior draft is ready: announced monetization appointment has not started or the start date is uncertain. Confirm actual start and current role before outreach.")
+            else:
+                st.info("New or changed Scout evidence needs a fresh review. No prior draft is ready. "
+                        "If a cached result is shown, wait for its 15-minute cache to expire before using Research again.")
             return
     plan=draft_plan(r,x,q,poc_name,poc_title,poc_email,poc_verified)
     if plan["angle"] and q["exact"]:
@@ -556,7 +561,10 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
             v=lead_view(x)
             st.markdown("### "+v["title"])
             a=assessment(x)
-            st.caption(a["priority"]+" · "+v["priority"]+" | Found "+x["observed"][:10])
+            dates="Observed "+x["observed"][:10]
+            if x.get("publication_date"):
+                dates+=" · Source dated "+x["publication_date"][:10]
+            st.caption(a["priority"]+" · "+v["priority"]+" | "+dates)
             st.write("**Why prioritize:** "+a["reason"])
             if not safe_prepared(x):st.caption("Next: "+a["next_action"])
             st.write("**Why now:** "+v["signal"])
@@ -574,9 +582,10 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
                     if prepared.get("capability"):st.write("**How TapMind could help:** "+prepared["capability"])
                 if prepared["status"]=="ready":
                     with st.expander("Email and LinkedIn drafts — copy and review",expanded=True):
-                        st.text_input("Email subject",prepared["subject"],key="scout_auto_subject_"+lead_id(x))
-                        st.text_area("Email draft",prepared["body"],height=200,key="scout_auto_email_"+lead_id(x))
-                        st.text_area("LinkedIn draft",prepared["linkedin"],key="scout_auto_li_"+lead_id(x))
+                        version=hashlib.sha256(json.dumps([prepared["subject"],prepared["body"],prepared["linkedin"],prepared["at"]]).encode()).hexdigest()[:14]
+                        st.text_input("Email subject",prepared["subject"],key="scout_auto_subject_"+lead_id(x)+version)
+                        st.text_area("Email draft",prepared["body"],height=200,key="scout_auto_email_"+lead_id(x)+version)
+                        st.text_area("LinkedIn draft",prepared["linkedin"],key="scout_auto_li_"+lead_id(x)+version)
                         if prepared.get("linkedin_note"):st.caption(prepared["linkedin_note"])
                 else:st.info(prepared.get("draft_reason","Research pending; no automatic retry."))
                 if prepared.get("sources"):

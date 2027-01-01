@@ -28,6 +28,9 @@ class FormatEconomics(unittest.TestCase):
         self.assertIn("Historical reward economy experiment",[x["angle"] for x in p["alternatives"]])
         self.assertIn("orientations",p["decision"]["validation"])
         self.assertIn("layout",p["linkedin_opener"])
+        comp=next(x for x in p["decision"]["competing_strategies"] if x["angle"]=="Historical reward economy experiment")
+        self.assertIn("layout and refresh policy",comp["reason"])
+        self.assertIn("reward amount, eligibility and frequency",comp["reason"])
         self.assertNotIn("180%",p["linkedin_opener"])
     def test_candidates_not_proposals_or_cross_app(self):
         c=dict(source=BANNER,exact_app=True,monetization=True,read_mode="page text",_text=B)

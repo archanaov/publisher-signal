@@ -518,21 +518,40 @@ def appointment(body,title,company):
             return name,designation
     return None
 
-def appointment_start(body,name,publication_date):
-    """Only explicit future start phrasing for the named person. Retain month
-    precision, never assume the first of a month is an actual start date."""
+def appointment_start_precision(body,name,publication_date):
+    """Retain exact day when explicitly announced; otherwise only month."""
     months="January February March April May June July August September October November December".split()
-    anchors=[name,name.split()[0]]
-    for anchor in anchors:
-        # Bound to the named subject and the future transition clause.
-        for m in re.finditer(r"\b"+re.escape(anchor)+r"\b[^.!?]{0,100}?(?:will\s+(?:join|return|start|take up|assume)|is set to\s+(?:join|return|start|take up)|effective)\b[^.!?]{0,90}?\b("+"|".join(months)+r")(?:\s+(\d{4}|next year))?",body,re.I):
+    for anchor in (name,name.split()[0]):
+        for m in re.finditer(r"\b"+re.escape(anchor)+r"\b[^.!?]{0,100}?(?:will\s+(?:join|return|start|take up|assume)|is set to\s+(?:join|return|start|take up)|effective)\b[^.!?]{0,90}?\b(?:(\d{1,2})(?:st|nd|rd|th)?\s+)?("+"|".join(months)+r")\b(?:\s+(\d{1,2})(?:st|nd|rd|th)?(?!\d))?(?:,?\s+(\d{4}|next year))?",body,re.I):
             try:pub=datetime.fromisoformat(publication_date)
             except ValueError:return ""
-            month=next(i+1 for i,x in enumerate(months) if x.lower()==m[1].lower())
+            month=next(i+1 for i,x in enumerate(months) if x.lower()==m[2].lower())
             year=pub.year if month>=pub.month else pub.year+1
-            if m[2]:year=pub.year+1 if m[2].lower()=="next year" else int(m[2])
-            if (year,month)>=(pub.year,pub.month):return f"{year:04d}-{month:02d}"
+            if m[4]:year=pub.year+1 if m[4].lower()=="next year" else int(m[4])
+            if (year,month)<(pub.year,pub.month):continue
+            day=m[1] or m[3]
+            if day and not (m[1] and m[3]):
+                try:return datetime(year,month,int(day)).date().isoformat()
+                except ValueError:pass
+            return f"{year:04d}-{month:02d}"
     return ""
+
+def appointment_start(body,name,publication_date):
+    return appointment_start_precision(body,name,publication_date)[:7]
+
+def appointment_pending(card,today=None):
+    """Month-only announcements in the current month are still uncertain."""
+    from datetime import date
+    if card.get("kind")!="Official dated monetization appointment":return False
+    today=today or date.today()
+    month=card.get("effective_month","")
+    exact=card.get("effective_date","")
+    if exact:
+        try:
+            parsed=date.fromisoformat(exact)
+            if parsed.isoformat()[:7]==month:return parsed>today
+        except (TypeError,ValueError):pass
+    return bool(re.fullmatch(r"\d{4}-(?:0[1-9]|1[0-2])",month) and month>=today.isoformat()[:7])
 
 def fresh_signal(x,today=None):
     """Keep recent events, not repeated sightings; upcoming hires remain
@@ -612,8 +631,8 @@ def check_news(c,net,watch,clock=None):
         appointed=appointment(body,title,company)
         if appointed:
             name,designation=appointed
-            start=appointment_start(body,name,day)
-            events.append(make_card("Official dated monetization appointment",company,company,link,stamp(t),event=day,role=designation,person=name,reason=f"Official announcement dated {day}; verify actual start and current role before contacting.",publication_date=day,effective_month=start))
+            start=appointment_start_precision(body,name,day)
+            events.append(make_card("Official dated monetization appointment",company,company,link,stamp(t),event=day,role=designation,person=name,reason=f"Official announcement dated {day}; verify actual start and current role before contacting.",publication_date=day,effective_month=start[:7],effective_date=start if len(start)==10 else ""))
         else:
             if re.search(r"\b(?:appointed|appoints|promoted|promotes|joins|joined|appointment of)\b",title,re.I):continue
             facts=re.split(r"(?<=[.!?])\s+|[\r\n]+",body)

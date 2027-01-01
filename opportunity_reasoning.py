@@ -95,7 +95,7 @@ def strategy_family(angle):
     if any(k in a for k in ("latency","performance","render-rate","lightweight","sdk")): return "performance"
     if any(k in a for k in ("floor","price floor")): return "floor"
     if any(k in a for k in ("purchase","membership","free-tier","paid","payer","retention","liveops")): return "purchase"
-    if any(k in a for k in ("regional","market","geo")): return "regional"
+    if re.search(r"\b(?:regions?|regional(?:ly)?|markets?|geos?|geograph(?:y|ic|ical|ically|ies))\b",a): return "regional"
     if any(k in a for k in ("reward","video","banner","native","placement","format","app-open","gameplay")): return "placement"
     if any(k in a for k in ("report","earnings","business")): return "business"
     if any(k in a for k in ("waterfall","bidding","auction","mediation","demand","fill")): return "auction"
@@ -132,6 +132,37 @@ TRADEOFF_CHECK = {
 }
 
 
+# Exact-app historical format comparisons must not disappear just because
+# both levers are classified as "placement". Different ad formats have
+# different opportunity costs; never create a format solely from a case title.
+def documented_format(option, family):
+    if family != "placement" or not option.get("case_exact_app"):
+        return None
+    angle=option.get("angle","").casefold()
+    groups=(
+        ("rewarded", r"\breward(?:ed|s)?\b"),
+        ("banner", r"\bbanners?\b"),
+        ("native", r"\bnative\b"),
+        ("app-open", r"\bapp[- ]open\b"),
+        ("interstitial", r"\binterstitials?\b"),
+        ("video", r"\b(?:in[- ]stream|outstream|video)\b"),
+    )
+    # Rewarded video is one format; native-in-banner and compound fullscreen
+    # strategies remain broad rather than implying two independent placements.
+    matches=[name for name,pat in groups if re.search(pat,angle)]
+    if "rewarded" in matches or "native" in matches:
+        matches=[x for x in matches if x!="video"]
+    return matches[0] if len(matches)==1 else None
+
+FORMAT_VALIDATION={
+    "rewarded":"Keep reward amount, eligibility and frequency fixed when testing bid demand; compare completion and reward uptake.",
+    "banner":"Keep layout and refresh policy constant; compare net revenue, viewability and render performance.",
+    "native":"Keep the content flow and layout constant; compare net revenue, viewability and engagement.",
+    "app-open":"Keep the existing frequency cap and startup experience; compare net revenue and time to content.",
+    "interstitial":"Keep natural breaks and frequency unchanged; compare net yield and retention.",
+    "video":"Keep ad-break frequency and content playback intact; compare net yield and completion.",
+}
+
 def compare_opportunities(options, selected):
     """Compare distinct testable levers and state what evidence would change the decision.
 
@@ -139,14 +170,20 @@ def compare_opportunities(options, selected):
     may be historical, cached or portfolio-wide; no assumed present-day gap.
     """
     selected_family=selected.get("objective",{}).get("family",strategy_family(selected["angle"]))
+    selected_format=documented_format(selected,selected_family)
     seen={selected_family}
+    compared_formats={selected_format} if selected_format else set()
     result=[]
     chosen_evidence=opportunity_evidence(selected)
     for item in options:
         family=item.get("objective",{}).get("family",strategy_family(item["angle"]))
-        if item["angle"]==selected["angle"] or family in seen:
+        alt_format=documented_format(item,family)
+        format_comparison=bool(selected_format and alt_format and family==selected_family
+                               and alt_format!=selected_format and alt_format not in compared_formats)
+        if item["angle"]==selected["angle"] or (family in seen and not format_comparison):
             continue
         seen.add(family)
+        if alt_format: compared_formats.add(alt_format)
         evidence=opportunity_evidence(item)
         if item.get("level")=="qualification":
             reason="This option first needs confirmation of eligible inventory."
@@ -160,6 +197,8 @@ def compare_opportunities(options, selected):
             reason="The selected test addresses two converging signals, rather than relying on this alternative alone. Neither establishes a current revenue gap."
         elif evidence.startswith("Previously read") and not chosen_evidence.startswith("Previously read"):
             reason="This alternative relies on an older read that was not refreshed; verify it before prioritizing."
+        elif format_comparison:
+            reason="The app has two documented historical format strategies, so this is a distinct test rather than more of the same demand. Confirm both placements remain eligible. "+FORMAT_VALIDATION[selected_format]+" For the alternative: "+FORMAT_VALIDATION[alt_format]
         elif item.get("case_exact_app") and selected.get("case_exact_app"):
             reason="Both refer to documented historical app evidence; compare the chosen experiment first, without assuming either setup is still live."
         elif selected.get("level")=="qualification":

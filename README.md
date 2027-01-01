@@ -23,7 +23,8 @@ Research-first Streamlit workspace for publisher-side ad monetization. Publisher
 
 - A current, exact product/issuer source can establish a verified fact. Historical results explain a past experiment, not current pain or partner status. Category-based opportunities are hypotheses to validate.
 - The engine compares opportunities and the relevant TapMind capability; it does not assume AdMob is the live stack. No advertisements, shutdown, uncertain identity or other disqualifying evidence may produce a hold rather than a draft.
-- A sellers.json declaration or app-ads.txt authorization is not proof of active mediation, impressions, relationship start date or spend.
+- A sellers.json declaration or app-ads.txt authorization is not proof of active mediation, impressions, relationship start date or spend. A named future appointment is a research lead, not a contact-ready draft: confirm the actual start and current role.
+- Competing documented ad formats are compared separately: a banner geometry experiment is not a geographic market signal, and a rewarded-ad experiment has reward economics and engagement guardrails.
 - Public search ranking, source availability and free quotas limit coverage. An unverified preview is not evidence. Read the coverage panel before treating any result as complete.
 
 ## Run locally

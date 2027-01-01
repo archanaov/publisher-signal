@@ -5,7 +5,7 @@ general search provider retry or rate-limit bypass. No storing article bodies.
 from urllib.parse import urljoin, urlsplit
 from html.parser import HTMLParser
 from datetime import date, datetime
-import re,time
+import re,time,hashlib
 from urllib.error import URLError
 from public_google import GooglePublic, Page, alias, norm, short_lead_match, verify_case_identity, key_match
 
@@ -36,7 +36,23 @@ class PartnerPublic(GooglePublic):
     hosts=HOSTS
     timeout=3
     _network_backoff={}
-    def cases(self,identity):
+    def cases(self,identity,partner_hints=()):
+        # A matching public/SDK source is a routing hint, never proof of a
+        # current integration. The remaining reviewed hubs receive a stable
+        # rotating priority across app IDs and days, not a perpetual Unity-first
+        # queue. No extra requests or rate-limit retries.
+        routing_key=str(identity.get("store_id") or identity.get("app") or "")+"|"+date.today().isoformat()
+        hints={str(h).strip().lower().removeprefix("www.") for h in partner_hints}
+        def priority(row):
+            host=urlsplit(row[0]).hostname.removeprefix("www.")
+            vendor=row[2].lower()
+            # Unity's reviewed hub is specifically mobile monetization, including
+            # hybrid games and apps. Preserve that strong default when store
+            # metadata shows both ads and purchases and no better hint exists.
+            # Other reviewed hubs rotate rather than being permanently last.
+            relevance=0 if host in hints or vendor in hints else 1 if identity.get("ads_disclosed") and identity.get("iap_disclosed") and vendor=="unity" else 2
+            return (relevance,hashlib.sha256((routing_key+"|"+host).encode()).hexdigest())
+        hubs=sorted(HUBS,key=priority)
         app=alias(identity.get("app","")); pub=alias(identity.get("publisher",""))
         # Generic legal-name lead: vendor case titles often use the studio's
         # short brand (e.g. "Studio Games Oy" -> "Studio"), not its store
@@ -49,8 +65,8 @@ class PartnerPublic(GooglePublic):
         unity_names=list(dict.fromkeys(names+[x for x in (stripped,stem) if len(x)>=6]))
         if not names:return []
         found=[];attempts=0;started=time.monotonic()
-        for hub,prefix,partner in HUBS:
-            if self.calls>=8 or attempts>=2 or found or time.monotonic()-started>=12:break
+        for hub,prefix,partner in hubs:
+            if self.calls>=8 or attempts>=2 or time.monotonic()-started>=12:break
             host=urlsplit(hub).hostname
             leads=unity_names if partner=="Unity" else names
             if not self.fetch and time.monotonic()<self._network_backoff.get(host,0):
@@ -71,7 +87,7 @@ class PartnerPublic(GooglePublic):
                 candidates=list(dict.fromkeys(candidates))
                 candidates.sort(key=lambda u:(not short_lead_match(app,urlsplit(u).path.replace("-"," ")),u))
                 for url in candidates[:2-attempts]:
-                    if self.calls>=10:break
+                    if self.calls>=9 or time.monotonic()-started>=12:break
                     attempts+=1
                     page=Page();page.feed(self.read(url,1500000).decode("utf8","replace"))
                     if page.restrictions():continue
@@ -104,6 +120,7 @@ class PartnerPublic(GooglePublic):
                     found.append({"source":url,"title":title,"scope":identity["app"],"exact_app":True,"date":stamp,
                         "kind":f"Historical {partner} publisher case","partner_case":True,"monetization":True,
                         "acquisition":False,"context_only":False,"read_mode":"page text","_text":body[:65000]})
+                    break
             except (RuntimeError,ValueError,TypeError,OSError) as err:
                 if not self.fetch and (isinstance(err,(TimeoutError,URLError)) or "timed out" in str(err).lower()):
                     self._network_backoff[host]=time.monotonic()+900

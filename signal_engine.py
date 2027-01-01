@@ -757,10 +757,18 @@ class Desk:
                     out["evidence"].extend(sec.find(exact["publisher"],exact["app"]))
                     out["sec_calls"]=sec.calls;out["sec_errors"]=sec.errors
                 initial=ranked_suggest(exact,out["evidence"],out["appgoblin"],recipient_focus)
-                if deep and isinstance(google,GooglePublic) and not (initial and initial.get("score",0)>=94 and initial.get("angle","").startswith("Historical ")):
+                if deep and isinstance(google,GooglePublic) and not (initial and initial.get("hold_outreach")):
                     partner=PartnerPublic()
                     out["research_lanes"].append("Independent official ad-partner case hubs")
-                    out["evidence"].extend(partner.cases(exact))
+                    sdk_detections=((out.get("appgoblin") or {}).get("summaries",{}).get("sdk_scan",{}).get("detections",{}))
+                    hints=[]
+                    if isinstance(sdk_detections,dict):
+                        for vendors in sdk_detections.values():
+                            if not isinstance(vendors,(list,tuple,set)):continue
+                            for vendor in vendors:
+                                v=str(vendor).lower().strip()
+                                hints.append({"levelplay":"unity","ironsource":"unity","unity ads":"unity"}.get(v,v))
+                    out["evidence"].extend(partner.cases(exact,partner_hints=hints))
                     out["partner_public_calls"]=partner.calls
                     out["partner_public_errors"]=partner.errors
                     initial=ranked_suggest(exact,out["evidence"],out["appgoblin"],recipient_focus)

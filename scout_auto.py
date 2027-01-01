@@ -10,7 +10,7 @@ from datetime import datetime,timezone
 from urllib.parse import urlsplit,urlunsplit,parse_qs,urlencode
 
 import gtm_scout_feed as feed
-from scout_outreach import audience,draft_plan,plain
+from scout_outreach import audience,draft_plan,plain,upcoming_appointment
 STATE="outreach_v1"
 MAX_DAILY=2
 MAX_RECORDS=1500
@@ -107,7 +107,7 @@ def reserve(c,now=None):
         key=lead_id(x);pub=publisher_key(x.get("company",""))
         if not pub or pub in used_pub or key in rows or is_completed(c,x):continue
         if not feed.actionable(x) or not feed.fresh_signal(x):continue
-        if x.get("effective_month","")>core.now()[:7]:continue
+        if upcoming_appointment(x) or x.get("effective_month","")>core.now()[:7]:continue
         bundle=candidate_bundle(c,x,publisher_key)
         if not bundle or bundle in used_app or is_completed(c,dict(x,bundle=bundle)):continue
         rows[key]={"at":now,"status":"reserved","publisher":pub,"bundle":bundle}
@@ -216,6 +216,8 @@ def matching(records,x,publisher_key,*,resolved_bundle="",now=None,related_signa
         if not exact_id(bundle):
             return hold("select the exact app; earlier publisher research is not app qualification")
         if row["status"]=="ready":
+            if upcoming_appointment(x,datetime.fromtimestamp(now,timezone.utc).date()):
+                return hold("announced appointment has not started; confirm actual start and current role")
             if now-row["at"]>MAX_DRAFT_AGE:
                 return hold("prior research is over seven days old")
             # A higher-ranked old card may hide a newer related event under
@@ -234,7 +236,7 @@ def matching(records,x,publisher_key,*,resolved_bundle="",now=None,related_signa
                             return hold("cannot verify when earlier supply authorization changed")
                     today=datetime.fromtimestamp(now,timezone.utc).date()
                     if not feed.actionable(signal) or not feed.fresh_signal(signal,today):continue
-                    if signal.get("effective_month","")>today.isoformat()[:7]:continue
+                    if upcoming_appointment(signal,today) or signal.get("effective_month","")>today.isoformat()[:7]:continue
                 try:
                     observed=datetime.fromisoformat(signal.get("observed","").replace("Z","+00:00"))
                     if observed.tzinfo is None:observed=observed.replace(tzinfo=timezone.utc)

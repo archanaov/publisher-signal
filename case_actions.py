@@ -2,6 +2,11 @@
 import re
 
 PROPOSALS={
+    "Historical demand concentration experiment": (
+        "Independent demand at unchanged ad load",
+        "If those interstitial units still run, TapMind could test whether additional brand, agency and programmatic demand reaches buyers your existing sources do not, with the same ad frequency.",
+        "Hold placements, frequency and timing fixed; compare net revenue per eligible request, fill and demand concentration by market, total revenue including purchases, retention and gameplay interruptions.",
+    ),
     "Historical rewarded connectivity access": (
         "Reward-cost-aware demand",
         "If those rewarded units still run, TapMind could test eligible brand, agency and programmatic demand without increasing frequency or changing the free data benefit.",
@@ -125,4 +130,9 @@ def action_candidates(case,app):
     # the resulting revenue growth cannot be treated as demand uplift.
     if p:=passage(r"\b(?:A/B tests?|A/B tested|tested|experimented with|varied)\b[^.!?]{0,110}\b(?:reward amounts?|reward values?|coin incentives?)\b",r"\brewarded (?:video )?(?:ads?|completion|videos?)\b",r"\b(?:watching rewarded videos|impressions per daily active user|completion|reward uptake|player retention)\b"):
         add("Historical reward economy experiment",f"I read how {app} previously tested reward amounts for opt-in video.", "The completed reward-economy experiment may change uptake and impression volume. Preserve the reward and eligibility while measuring the separate effect of additional demand.",8)
+    # Prior concentration and a simultaneous configuration overhaul do not
+    # demonstrate incremental demand alone. Evaluate bidder diversity and
+    # net yield without replicating the previous ad-load increase.
+    if p:=passage(r"\b(?:added|integrated|introduced|expanded|diversified)\b[^.!?]{0,100}\b(?:ad networks?|ad sources?|demand sources?)\b",r"\b(?:concentrat\w+|over[- ]dependen\w+|dependen\w+ on (?:a few|few|two))\b",r"\binterstitials?\b",r"\b(?:frequency|timing|placements?)\b",r"\b(?:impressions|ad requests)\b"):
+        add("Historical demand concentration experiment",f"I read how {app} previously diversified its interstitial demand.", "The past case combined more networks and ad configuration changes; it cannot isolate demand incrementality or establish present concentration. Test non-overlapping buyers without adding impressions or interruptions.",10)
     return rows

@@ -79,6 +79,11 @@ def audience(brief,card,dau=None,dau_confirmed=False,dau_date=None):
     elif mau is not None and mau>7000:status="Qualified · estimated MAU > 7,000"
     else:status="Hold · audience threshold not established"
     return {"status":status,"qualified":status.startswith("Qualified"),"dau":verified_dau,"mau":mau,"exact":exact,"ads_supported":ad}
+def upcoming_appointment(card, today=None):
+    """An announced future or uncertain-month arrival is not a current role."""
+    from gtm_scout_feed import appointment_pending
+    return appointment_pending(card,today)
+
 def recipient_focus(title):
     title=plain(title).lower()
     if re.search(r"engineer|developer|cto|technical|product",title):return "Product / engineering"
@@ -150,6 +155,9 @@ def draft_plan(brief,card,qualification,name="",title="",email="",poc_verified=F
         result["draft_reason"]="Hold · verified publisher outreach exclusion"
         return result
     if not qualification["qualified"]:return result
+    if upcoming_appointment(card):
+        result["draft_reason"]="Hold · announced monetization appointment has not started or the start date is uncertain. Confirm actual start and current role before outreach."
+        return result
     if not rec or rec.get("level")=="qualification" or usp.get("key")=="qualify":
         result["draft_reason"]="No sufficiently verified app-specific monetization opener."
         return result
