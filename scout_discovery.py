@@ -67,6 +67,33 @@ def scoped_signal(text,app):
             return signal.group(0).lower()
     return ""
 
+def discovery_event(text,app,day):
+    """Classify narrowly evidenced, app-scoped article events without
+    inferring DAU, ad revenue, present setup or fresh adoption from them."""
+    name=r"(?<!\w)"+re.escape(" ".join(str(app).split()))+r"(?!\w)"
+    neg=r"\b(?:will|plans? to|hopes? to|aims? to|could|might|not|never|similar (?:app|game)|competitors?|rivals?|versus|compared (?:with|to)|target|forecast|expected|projected|previously|formerly|years? ago|back in|at launch|since launch|historically)\b"
+    metric=r"(?:monthly active users|daily active users|active users|MAU|DAU|downloads|installs)"
+    verb=r"(?:grew|increased|rose|jumped|surged|expanded)"
+    percent=r"([0-9]+(?:\.[0-9]+)?)\s*(?:%|percent)"
+    dated_growth=False; launch=False
+    for raw in re.split(r"[.!?](?=\s+[A-Z]|$)|[\r\n]+",str(text)):
+        line=" ".join(raw.split())
+        if not re.search(name,line,re.I) or re.search(neg,line,re.I):continue
+        # Recent source date does not make an explicitly older event recent.
+        years=re.findall(r"\b20[0-9]{2}\b",line)
+        if any(y!=day[:4] for y in years):continue
+        # App itself must own the metric and change; avoid passing on
+        # another app's or portfolio-wide metric merely in the same sentence.
+        growth=rf"{name}(?:['’]s)?\s+(?:reported\s+|saw\s+)?{metric}\s+(?:have\s+|has\s+)?{verb}\s+(?:by\s+)?{percent}(?![\w.])"
+        growth2=rf"{name}\s+(?:has\s+)?{verb}\s+(?:its\s+)?{metric}\s+(?:by\s+)?{percent}(?![\w.])"
+        m=re.search(growth,line,re.I) or re.search(growth2,line,re.I)
+        if m and float(m.group(1))>0:dated_growth=True
+        if re.search(rf"{name}\s+(?:has\s+(?:just\s+)?|was\s+|officially\s+|just\s+)?(?:launched|launches|released)(?!\w)(?!\s+(?:a|an|its|the|new|an?\s+update)\b)",line,re.I):
+            launch=True
+    if dated_growth:return "reported_numeric_growth"
+    if launch:return "reported_launch"
+    return ""
+
 def exact_android(net,bundle):
     from public_google import Page
     url="https://play.google.com/store/apps/details?id="+bundle+"&hl=en"
@@ -183,8 +210,12 @@ def check(c,net,watch,clock,feed,core):
             if not association:continue
             try:feed.add_app(c,i,ident)
             except ValueError:pass
-            added.append(feed.make_card("Verified app discovery","Reviewed public source",i["publisher"],link,feed.stamp(clock),app=i["app"],bundle=ident,store=i["source"],event=day,publication_date=day,programmatic_evidence=i.get("ad_evidence") or i["source"],
-                reason=f"Article associates {i['app']} with {association} language; exact store advertising evidence. Verify the commercial opportunity, DAU and traffic GEO before outreach.",qualification="Research candidate"))
+            discovery=discovery_event(text,i["app"],day)
+            stronger={"reported_numeric_growth":"Dated article reports an explicit relative increase in this app’s users/downloads/installs; not verified DAU or ad traffic.",
+                      "reported_launch":"Dated article reports this app launched; not independent proof of launch date or audience."}.get(discovery)
+            reason=stronger or f"Article associates {i['app']} with {association} language."
+            added.append(feed.make_card("Verified app discovery","Reviewed public source",i["publisher"],link,feed.stamp(clock),app=i["app"],bundle=ident,store=i["source"],event=day,publication_date=day,programmatic_evidence=i.get("ad_evidence") or i["source"],discovery_event=discovery,
+                reason=reason+" Exact store advertising evidence. Verify the commercial opportunity, DAU and traffic GEO before outreach.",qualification="Research candidate"))
         if set(identities)<=checked:
             seen.add(link);progress.pop(digest,None)
         else:

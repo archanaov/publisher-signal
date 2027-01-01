@@ -280,6 +280,12 @@ def lead_view(x):
         signal=x.get("reason","Recent public signal and verified advertising evidence.")
         pitch="Confirm DAU or estimated MAU, traffic GEOs and current mediation before proposing a relevant TapMind opportunity."
         priority="Research candidate"
+        if x.get("discovery_event")=="reported_numeric_growth":
+            priority="Reported growth"
+            pitch="Check whether growth translates into eligible inventory, then compare net revenue per request without increasing ad frequency."
+        elif x.get("discovery_event")=="reported_launch":
+            priority="Reported launch"
+            pitch="Confirm launch audience and current setup, then identify an incremental-demand test that preserves the new user experience."
     elif kind=="Observed chart rise":
         signal=x.get("reason","App chart rank increased.")+" Advertising evidence is available."
         pitch="Explore improving revenue per player or user as the app grows, without increasing ad frequency."

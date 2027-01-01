@@ -1257,6 +1257,12 @@ class Desk:
                         or partner_named_app_case(out["identity"] or {},row["title"],row["_text"],ident)))
                     app_exact=linked_outcome or named_app_scope
                     scope=brand if app_exact or strong_short or liveops_signal or (in_title and acquisition and not yield_signal) else lookup_name
+                    if verified and host_matches(host,PARTNER_HOSTS) and not (app_exact or strong_short or liveops_signal):
+                        from case_actions import publisher_screen_rule_case
+                        if publisher_screen_rule_case(dict(title=row["title"],source=row["url"],exact_app=False,
+                            partner_case=True,monetization=True,read_mode=row["read_mode"],_text=article_body),out["identity"] or {}):
+                            yield_signal=True
+                            kind="Potential monetization case"
                     if verified:
                         kind=kind.replace("Potential monetization case","Historical monetization case").replace("Mixed: acquisition and monetization signals","Historical case: acquisition and monetization")
                     out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],"kind":kind,

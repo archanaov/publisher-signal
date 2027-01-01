@@ -1,5 +1,5 @@
 import re
-from case_actions import action_candidates, PROPOSALS
+from case_actions import action_candidates, PROPOSALS, publisher_screen_rule_case
 from store_review_reasoning import review_opportunities
 from opportunity_reasoning import current_objectives, compare_opportunities, publisher_no_ads_policy, inventory_adjudication
 
@@ -660,6 +660,12 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
                  "I'd love to explore ad yield from non-payers without affecting your LiveOps offers. Open to a quick call?",case["source"],extra=(ag if growth else None,base)))
         if case.get("commercial_offer") or case.get("business_report") or case.get("news_lead") or case.get("liveops_signal") or case.get("product_doc"):
             continue
+        if ad and (portfolio:=publisher_screen_rule_case(case,identity)):
+            angle,why,hook,line=portfolio
+            opt=_option(angle,93,why,hook+" "+line+" Open to a quick 15-minute call?",case["source"],extra=(base,))
+            opt["case_hook"]=hook
+            opt["case_exact_app"]=False
+            options.append(opt)
         specific=specific_case_hook(case,app)
         specific_candidates=([(specific,0)] if specific else [])+[(candidate[:4],candidate[4]) for candidate in strategic_case_hooks(case,app,identity)]
         if case.get("cached_historical_case"):
@@ -1557,6 +1563,8 @@ def smart_linkedin(option,app,identity,usp):
         line="TapMind could test extra demand via a lightweight integration on eligible ads, measuring load time without interrupting editing or saving."
     elif angle=="Historical SDK latency strategy" and "show rate" in hook:
         line="TapMind could test incremental demand via a lightweight integration while monitoring show rate and net revenue per request."
+    if angle=="Historical publisher screen-rule monetization":
+        line=f"If those rules apply to {app}, we could compare eligible brand, agency and programmatic demand at unchanged screen rules and frequency."
     if angle=="Historical native MREC strategy" and (f.get("photo_tools") or f.get("photo_sharing")):
         line="If those units still run, TapMind could add compatible brand, agency and programmatic demand while preserving photo sharing."
     if angle=="Historical native reel/video strategy" and f.get("call_identity"):

@@ -2,6 +2,11 @@
 import re
 
 PROPOSALS={
+    "Historical publisher screen-rule monetization": (
+        "Controlled ad yield at existing screen rules",
+        "TapMind could compare additional brand, agency and programmatic demand on eligible existing ads, without changing screen rules or ad frequency.",
+        "Confirm which rules and placements apply to this title. Compare net revenue per eligible request, show rate, developer maintenance and task completion at unchanged screen triggers, time interval, eligible impressions and ad frequency; protect retention and paid conversion.",
+    ),
     "Historical regional yield comparison": (
         "Market-level incremental brand demand",
         "TapMind could compare regional brand, agency and programmatic demand in one eligible market at unchanged ad frequency.",
@@ -219,3 +224,30 @@ def action_candidates(case,app):
                   r"\b(?:rewarded video|rewarded ads?)\b",r"\b(?:ARPDAU|ad revenue|net revenue)\b"):
         add("Historical controlled rewarded auction experiment",f"I read how {app} previously compared bidding with waterfall on rewarded ads in a controlled test.","The prior comparison isolated auction mechanics on an optimized format. Test incremental demand against today's approved auction while protecting the reward, free-user experience and paid conversion.",12)
     return rows
+
+def publisher_screen_rule_case(case, identity):
+    """A read company experiment is a question for a target app, not an app outcome."""
+    if (case.get("context_only") or not case.get("partner_case") or not case.get("monetization")
+        or case.get("exact_app") or case.get("read_mode") not in {"page text","article extract"}):
+        return None
+    # Use the full store developer label, allowing only a terminal legal suffix.
+    owner=re.sub(r"(?:[, .]+(?:inc|limited|ltd|llc|corp|gmbh))\.?$","",str(identity.get("publisher","")),flags=re.I).strip()
+    if len(owner)<7 or not case.get("source"):return None
+    title=str(case.get("title",""))
+    body=re.split(r"(?im)^\s*#{0,6}\s*(?:Related resources|Related case studies|Related stories)\s*$",str(case.get("_text","")),maxsplit=1)[0]
+    name=r"(?<!\w)"+re.escape(owner)+r"(?!\w)"
+    if not re.search(name,title,re.I) or not re.search(name,body,re.I):return None
+    # A company named in a vendor headline must also be the described publisher,
+    # not a quoted competitor, another customer or a merely proposed rollout.
+    t=re.sub(r"\s+"," ",body)
+    if not re.search(name+r"[^.!?]{0,110}\b(?:publisher|app developer|mobile studio|app studio)\b",t,re.I):return None
+    challenge=r"\bmanual(?:ly)?\b[^.!?]{0,130}\binterstitial(?: ads?)? (?:triggers?|placements?)\b"
+    rollout=r"\b(?:automated|automating|started using|adopted|implemented|switched to)\b[^.!?]{0,140}\b(?:screen (?:count|rules?|monetization)|auto ads|time interval)\b"
+    controls=r"\bscreen count\b[^.!?]{0,70}\btime interval\b|\btime interval\b[^.!?]{0,70}\bscreen count\b"
+    metric=r"\b(?:ARPDAU|IMPDAU|ad revenue|show rate)\b"
+    measured=r"(?:\+?\d+(?:\.\d+)?\s*%[^.!?]{0,50}"+metric+"|"+metric+r"[^.!?]{0,50}\d+(?:\.\d+)?\s*%)"
+    if not all(re.search(x,t,re.I) for x in (challenge,rollout,controls,measured)):return None
+    if re.search(r"\b(?:plans? to (?:adopt|implement|automate)|will (?:adopt|implement|automate)|another publisher|unrelated publisher|not yet implemented)\b",t,re.I):return None
+    hook=f"I read how {owner} previously automated interstitial screen rules."
+    why="Verified publisher-level historical deployment and measured outcomes, not evidence that this title uses those triggers or that additional demand caused the uplift. Do not increase impressions to replicate the historical result."
+    return "Historical publisher screen-rule monetization",why,hook,PROPOSALS["Historical publisher screen-rule monetization"][1]
