@@ -467,9 +467,12 @@ def run_daily(c,net=None,clock=None,max_checks=8):
             def fresh_join(k,d):
                 try:age=now-datetime.fromisoformat(first_seen[k]).timestamp()
                 except (KeyError,TypeError,ValueError,OverflowError):return False
-                return rows.get(k)==d and 0<=age<=30*DAY
+                # A single missing comparable read is only a pending absence.
+                # Retain the original lineage, but never attempt authorization
+                # until the same public account/domain is observed again.
+                return (rows.get(k)==d or delta["pending"].get(k)==d) and 0<=age<=30*DAY
             pending_joins={k:d for k,d in pending_joins.items() if fresh_join(k,d)}
-            changed=pending_joins.copy()
+            changed={k:d for k,d in pending_joins.items() if rows.get(k)==d}
             join_attempts=dict(prior.get("join_attempts",{})) if prior else {}
             import scout_appads
             groups=scout_appads.groups(c,__import__("gtm_scout_feed"))
@@ -513,13 +516,16 @@ def run_daily(c,net=None,clock=None,max_checks=8):
                         app_rows[ident]=owner
                     events.append(make_card("New exact app-domain authorization" if unique else "New publisher-domain authorization",w["label"],a["company"],source,first_seen[k],event=k,authorization_checked_at=checked_at,app=a["app"] if unique else "",bundle=app_id if unique else "",store=a["store"] if unique else "",seller_source=w["url"],relationship=p[k],programmatic_evidence=source,scope="Developer-domain authorization only; "+("app identity is store-linked, not proof of app-specific integration." if unique else "multiple store-linked apps, so select the exact app before outreach."),reason=f"Seller declaration first observed {first_seen[k][:10]}; exact ad-system/ID authorization in developer app-ads.txt checked {checked_at[:10]}. Actual onboarding date, live demand and placement are unconfirmed."))
             # Keep bounded pending joins so newly tracked apps can be connected later.
-            fresh["pending_joins"]=dict(sorted(pending_joins.items(),key=lambda pair:(first_seen[pair[0]],pair[0]))[-1000:])
+            # Prefer candidates with a reviewed store-linked domain if the
+            # bounded join queue overflows. Retain original observation dates.
+            registered_domains=set(groups)
+            fresh["pending_joins"]=dict(sorted(pending_joins.items(),key=lambda pair:(pair[1] in registered_domains,first_seen[pair[0]],pair[0]))[-1000:])
             fresh["pending_join_dates"]={k:first_seen[k] for k in fresh["pending_joins"]}
             fresh["join_attempts"]={key:v for key,v in join_attempts.items() if key.split(":",1)[0] in fresh["pending_joins"]}
             with c:
                 if prior:retire_authorizations(c,w["url"],rows,stamp(now),seller=True)
                 put(c,"feed:"+key,fresh);put(c,"apps",app_rows);append_cards(c,events)
-                state[key]={"at":now,"status":"baseline" if not prior else "compared","count":count,"eligible":len(rows),"added":len(delta["added"]),"removed":len(delta["removed"]),"changed":len(delta["changed"]),"returning":len(delta["returning"]),"reported":len(events)}
+                state[key]={"at":now,"status":"baseline" if not prior else "compared","count":count,"eligible":len(rows),"added":len(delta["added"]),"removed":len(delta["removed"]),"changed":len(delta["changed"]),"returning":len(delta["returning"]),"reported":len(events),"unretained_join_candidates":len(pending_joins)-len(fresh["pending_joins"]),"unreported_declarations":sum(max(0,len(delta[k])-100) for k in ("added","changed","removed","returning"))}
                 put(c,"attempts",state)
             out["checked"].append(w["label"])
         except (ValueError,OSError,TimeoutError,ijson.JSONError,http.client.HTTPException) as e:

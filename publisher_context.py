@@ -74,7 +74,7 @@ def ownership_lead(row,child,sites=()):
     return f" {words(child)} " in f" {words(row.get('_text','')+' '+title)} "
 
 NEWS_HOSTS={"adexchanger.com","digiday.com","mobilegamer.biz","pocketgamer.biz","gamesindustry.biz","venturebeat.com","mobidictum.com","gamesforum.com","adweek.com","pressgazette.co.uk"}
-PARTNER_HOSTS={"google.com","googleblog.com","unity.com","applovin.com","digitalturbine.com","bidmachine.com","inmobi.com","mintegral.com","appodeal.com","pubmatic.com","moloco.com","verve.com","ogury.com","anymindgroup.com","nimbus.com","indexexchange.com","adform.com","chartboost.com","aditude.com"}
+PARTNER_HOSTS={"google.com","googleblog.com","unity.com","applovin.com","digitalturbine.com","liftoff.ai","bidmachine.com","inmobi.com","mintegral.com","appodeal.com","pubmatic.com","moloco.com","verve.com","ogury.com","anymindgroup.com","nimbus.com","indexexchange.com","adform.com","chartboost.com","aditude.com"}
 def host_matches(host,domains):
     return any(host==d or host.endswith("."+d) for d in domains)
 

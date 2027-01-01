@@ -785,7 +785,7 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
     with st.expander("Competitor watchlist and data-source status"):
         for x in w:
             detail=states.get(feed.feed_id(x),{})
-            st.write({"competitor":x["label"],"ad system":x["system"] or "Review exact system domain","endpoint":x["url"],"status":detail.get("status","Not checked" if x["approved"] else x.get("status","Pending review")),"observed_count":detail.get("count"),"public_publishers":detail.get("eligible"),"added":detail.get("added"),"removed_twice":detail.get("removed"),"changed_domains":detail.get("changed"),"returning":detail.get("returning"),"issue":detail.get("error",""),"documentation":x.get("documentation","")})
+            st.write({"competitor":x["label"],"ad system":x["system"] or "Review exact system domain","endpoint":x["url"],"status":detail.get("status","Not checked" if x["approved"] else x.get("status","Pending review")),"observed_count":detail.get("count"),"public_publishers":detail.get("eligible"),"added":detail.get("added"),"removed_twice":detail.get("removed"),"changed_domains":detail.get("changed"),"returning":detail.get("returning"),"bounded-out join candidates":detail.get("unretained_join_candidates",0),"unreported declarations":detail.get("unreported_declarations",0),"issue":detail.get("error",""),"documentation":x.get("documentation","")})
         raw=st.text_area("Reviewed watchlist JSON (label, url, system, approved)",json.dumps(w,indent=2),key="scout_daily_watches")
         grant=st.checkbox("I verified any enabled endpoint's published authorization, exact ad-system domain and permitted public use.",key="scout_daily_watch_review")
         if st.button("Save reviewed watchlist",disabled=not grant,key="scout_daily_save"):

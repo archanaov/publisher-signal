@@ -2,6 +2,11 @@
 import re
 
 PROPOSALS={
+    "Historical offerwall diversification": (
+        "Supported ad demand separate from offerwalls",
+        "If you also have eligible existing ad placements separate from those offerwalls, TapMind could compare additional brand, agency and programmatic demand without changing rewards or ad frequency.",
+        "Confirm current non-offerwall inventory and supported adapter/format before proposing a test. Keep offerwall placement, eligibility, reward value and purchase entitlements fixed; compare net revenue per eligible ad request, total net revenue including purchases and reward costs, task completion and retention. The offerwall eCPM is not a rewarded video benchmark.",
+    ),
     "Historical opt-in cohort comparison": (
         "Purchase-safe rewarded demand with randomized holdout",
         "If those opt-in placements still run, TapMind could test additional brand, agency and programmatic demand at the same reward value and frequency, without affecting purchases or gameplay.",
@@ -114,6 +119,33 @@ PROPOSALS={
     ),
 }
 
+def offerwall_headline(case):
+    return bool(case.get("partner_case") and re.search(r"\boffer[- ]?walls?\b",case.get("title", ""),re.I))
+
+
+def primary_offerwall_case(case):
+    """A vendor offerwall rollout is not an ordinary rewarded video trial.
+
+    Use the case's title and evidence of a completed offerwall implementation,
+    not a passing mention of a format or a proposed future rollout. The
+    source may refer to the broad 'rewarded ads stack'; that label cannot
+    establish a TapMind-supported placement or comparable eCPM.
+    """
+    if not (case.get("source") and case.get("exact_app") and case.get("partner_case")
+            and case.get("monetization") and not case.get("context_only")
+            and not case.get("outcome_only_scope") and case.get("read_mode") in {"page text","article extract"}):
+        return False
+    offer=r"\boffer[- ]?walls?\b"
+    title=case.get("title", "")
+    if not offerwall_headline(case):return False
+    body=case.get("_text", "")
+    action=r"\b(?:introduced|integrated|implemented|launched|added|tested|adopted|rolled out|deployed)\b[^.!?;]{0,90}"+offer
+    result=r"\b(?:revenue|eCPMs?|CPMs?|yield)\b"
+    uncertain=r"\b(?:not|never|plans?|planned|planning|would|could|will|considering|proposed|another app|other title)\b"
+    return bool(re.search(result,body,re.I) and any(re.search(action,line,re.I) and not re.search(uncertain,line,re.I)
+        for line in re.split(r"(?<=[.!?])\s+|[\n\r]+",body)))
+
+
 def action_candidates(case,app):
     if (case.get("context_only") or not case.get("exact_app") or not case.get("monetization") or not case.get("source") or case.get("read_mode") not in {"page text","article extract"}):
         return []
@@ -134,6 +166,11 @@ def action_candidates(case,app):
     rows=[]
     def add(angle,hook,why,priority=7):
         rows.append((angle,why+" The historical experiment does not establish the current stack or results.",hook+" "+PROPOSALS[angle][1]+" Open to a quick 15-minute call?",hook,priority))
+    if primary_offerwall_case(case):
+        add("Historical offerwall diversification",f"I read how {app} previously explored monetization through offerwalls.",
+            "The executed historical intervention was an offerwall, not a standard rewarded video placement. TapMind offerwall capability is not established; the reported vendor outcome is not a comparable benchmark for supported ad formats. Any test must use independently confirmed, separate eligible inventory rather than modifying the offerwall.",13)
+        return rows
+    if offerwall_headline(case):return rows
     # A selective auction with reserved demand routes and enforced creative
     # controls changes eligibility, not merely bidder count.  Parse completed
     # statements independently; an intended goal or generic brand-safety

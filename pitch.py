@@ -1,5 +1,5 @@
 import re
-from case_actions import action_candidates, PROPOSALS, publisher_screen_rule_case, publisher_title_collision, portfolio_metric_scope, portfolio_metric_proposal
+from case_actions import offerwall_headline, action_candidates, PROPOSALS, publisher_screen_rule_case, publisher_title_collision, portfolio_metric_scope, portfolio_metric_proposal
 from store_review_reasoning import review_opportunities
 from opportunity_reasoning import current_objectives, compare_opportunities, publisher_no_ads_policy, inventory_adjudication
 
@@ -114,7 +114,7 @@ def strategic_case_hooks(case, app, identity):
     """
     if (case.get("context_only") or not case.get("exact_app") or not case.get("monetization") or
         case.get("read_mode") not in {"page text","article extract"}):return []
-    if case.get("outcome_only_scope"):return action_candidates(case,app)
+    if case.get("outcome_only_scope") or offerwall_headline(case):return action_candidates(case,app)
     t=re.sub(r"\s+"," ",case.get("_text",""))
     if not t:return []
     matches=[]
@@ -232,6 +232,7 @@ def specific_case_hook(case, app):
     if (case.get("context_only") or case.get("outcome_only_scope") or not case.get("monetization") or
         case.get("read_mode") not in {"page text","article extract"}):
         return None
+    if offerwall_headline(case):return None
     t=case.get("_text","")
     if not t:return None
     # A named, actual opt-in benefit is stronger than generic natural breaks.
@@ -405,6 +406,7 @@ def specific_case_hook(case, app):
 
 def case_hook(case):
     if case.get("context_only") or case.get("outcome_only_scope") or case.get("read_mode") in {"search preview","search preview only"}:return None
+    if offerwall_headline(case):return None
     content=case["_text"]
     scope = case["scope"]
     monetization=case["monetization"]
@@ -1564,6 +1566,8 @@ def smart_linkedin(option,app,identity,usp):
     else:
         hook=f"I'd love to explore ways to improve ad yield for {app}."
     line=usp["line"]
+    if angle=="Historical offerwall diversification" and f.get("episodic_audio"):
+        line="If you also have eligible ads separate from offerwalls, TapMind could test extra brand, agency and programmatic demand while protecting listening flow, rewards and paid access."
     if usp["key"]=="Purchase-safe yield" and "protect" in hook:
         line="TapMind can introduce additional advertiser demand without increasing ad frequency."
     if angle=="Historical mediation network diversification" and "rather than add more ads" in hook:
