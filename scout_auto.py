@@ -123,9 +123,10 @@ def reserve(c,now=None):
     used_pub={r["publisher"] for r in rows.values()};used_app={r["bundle"] for r in rows.values()}
     current=list({lead_id(x):x for x in feed.cards(c)+feed.legacy_cards(c)}.values())
     from scout_priority import evaluate
+    app_rows=feed.apps(c)
     def rank(x):
         bundle=candidate_bundle(c,x,publisher_key)
-        return (evaluate(x,current,bundle=bundle)["score"],candidate_sort(x))
+        return (evaluate(x,current,bundle=bundle,app_domain=app_rows.get(bundle,{}).get("domain",""))["score"],candidate_sort(x))
     for x in sorted(current,key=rank,reverse=True):
         key=lead_id(x);pub=publisher_key(x.get("company",""))
         if not pub or pub in used_pub or key in rows or is_completed(c,x):continue

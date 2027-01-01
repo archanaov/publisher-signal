@@ -2,6 +2,16 @@
 import re
 
 PROPOSALS={
+    "Historical publisher auction efficiency": (
+        "Controlled incremental demand with operational safeguards",
+        "If compatible with your current setup, TapMind could test additional brand, agency and programmatic demand on existing eligible placements without adding ad frequency or manual waterfall work.",
+        "Confirm the live title's placements and approved integration first. Compare net revenue per eligible request, fill, ad ops time, total revenue including purchases and retention while holding frequency, floor and reward eligibility fixed.",
+    ),
+    "Historical publisher reward and demand diversification": (
+        "Incremental demand without altering reward economics",
+        "If opt-in rewards are eligible on this title, TapMind could test additional brand, agency and programmatic demand without changing the reward or adding interruptions.",
+        "Confirm existing opt-in placements, mediation and any ad-free purchases. Keep reward, frequency and eligibility fixed; compare net revenue per eligible request, fill, reward completion, total revenue including purchases and retention.",
+    ),
     "Historical publisher screen-rule monetization": (
         "Controlled ad yield at existing screen rules",
         "TapMind could compare additional brand, agency and programmatic demand on eligible existing ads, without changing screen rules or ad frequency.",
@@ -283,3 +293,58 @@ def publisher_title_collision(case,identity):
     # If either target could be the app/brand (including longer variant), retain
     # ordinary exact-app adjudication. Only internally consistent mismatch gates.
     return all(normalize(app) not in x and x not in normalize(app) for x in targets) and len(set(targets))==1
+
+def portfolio_metric_scope(case, identity, *, allow_preview=False):
+    """A target named in a buyer-side or introductory passage cannot inherit
+    title-specific seller-side results elsewhere. Returns a portfolio action
+    only when the actual studio is named and a completed seller-side test is
+    separately documented. Paragraphs/sentences mentioning the target never
+    borrow action or metric from another sentence."""
+    if not case.get("partner_case") or (case.get("read_mode") not in {"page text","article extract"} and not allow_preview):
+        return None
+    owner=re.sub(r"(?:[, .]+(?:pte|inc|limited|ltd|llc|corp|gmbh|jsc))\.?$", "",str(identity.get("publisher","")),flags=re.I).strip()
+    owner=re.sub(r"(?:[, .]+(?:pte|inc|limited|ltd|llc|corp|gmbh|jsc))\.?$", "",owner,flags=re.I).strip()
+    app=re.split(r"\s+[-–—|]\s+|[:™®]",str(identity.get("app","")),maxsplit=1)[0].strip()
+    if len(owner)<5 or len(app)<7 or owner.casefold()==app.casefold():return None
+    own=r"(?<!\w)"+re.escape(owner)+r"(?!\w)"
+    target=r"(?<!\w)"+re.escape(app)+r"(?!\w|\s+(?:2|II|III)\b)"
+    title=str(case.get("title",""))
+    body=re.split(r"(?im)^\s*#{0,6}\s*(?:Related resources|Related case studies|Related stories)\s*$",str(case.get("_text","")),maxsplit=1)[0]
+    if not re.search(own,title,re.I) or re.search(target,title,re.I) or not re.search(own,body,re.I):return None
+    sentences=re.split(r"(?<=[.!?])\s+(?=[A-Z\"“])|\n+",body)
+    named=[x for x in sentences if re.search(target,x,re.I)]
+    if not named:return None
+    buyer=r"\b(?:ROAS|CPI|CVR|user acquisition|ad spend|UA campaigns?|acquisition campaigns?|ad creatives?|creative delivery|video ads? for|campaigns? launch)\b"
+    seller=r"\b(?:rewarded ads?|interstitials?|banners?|ad mediation|in-app bidding|ad revenue|eCPM|ARPDAU|ad networks?|ad formats?|ad placements?)\b"
+    seller_action=r"\b(?:tested|implemented|integrated|incorporated|introduced|added|expanded|diversified|applied|used|leveraged|adopted|ran|running|increased|improved|earned|generated|contributed|doubled|lift)\b"
+    intro=r"\b(?:created|creates|develops?|developed|games? like|titles? like|including|such as|specializes|known for)\b"
+    # Exact-target sentence with a seller intervention wins over company scope.
+    # A buyer-side result labelled 'ad revenue ROAS' is an acquisition result.
+    if any(re.search(seller,x,re.I) and re.search(seller_action,x,re.I) and not re.search(buyer,x,re.I) for x in named):return None
+    if not all(re.search(buyer,x,re.I) or re.search(intro,x,re.I) for x in named):return None
+    # Exclude named sentences and paid-acquisition sentences before measuring
+    # studio-level operational/ad outcomes. Require explicit company scope.
+    rest=" ".join(x for x in sentences if x not in named and not re.search(buyer,x,re.I))
+    portfolio=r"\b(?:portfolio|their games|their titles|the studio|the team|ad operations)\b"
+    if not re.search(seller,rest,re.I):return None
+    if not re.search(portfolio,rest,re.I):return "hold"
+    metric=r"\b(?:ARPDAU|ad revenue|eCPM|ad operations|resource savings)\b"
+    done=r"\b(?:increased?|improved|lift|reduced|doubled|contributed|savings|boosted)\b"
+    # Completed positive evidence must be local to a seller outcome,
+    # not joined across separate acquisition or unrelated sentences.
+    clauses=[x for x in sentences if x not in named and not re.search(buyer,x,re.I)]
+    if not any(re.search(metric,x,re.I) and re.search(done,x,re.I) for x in clauses):return "hold"
+    if any(re.search(r"\b(?:not yet|never|did not|plans? to|will test|would test|declined|decreased|fell|dropped|no (?:lift|increase|improvement))\b",x,re.I) and re.search(seller,x,re.I) for x in clauses):return "hold"
+    if re.search(r"\b(?:applied|tested|implemented|adopted|integrated|using)\b[^.!?]{0,120}\b(?:bidding|bidder)\b",rest,re.I) and re.search(r"\b(?:ad operations|resource savings|manual|time efficiency|waterfalls?)\b",rest,re.I):
+        return "Historical publisher auction efficiency"
+    if re.search(r"\b(?:incorporated|introduced|implemented|added|integrated|uses?)\b[^.!?]{0,110}\brewarded ads?\b",rest,re.I) and re.search(r"\b(?:opt-in|reward types?|in-game (?:items|currency))\b",rest,re.I) and re.search(r"\b(?:ad networks?|demand sources?)\b",rest,re.I):
+        return "Historical publisher reward and demand diversification"
+    return "hold"
+
+def portfolio_metric_proposal(case,identity):
+    angle=portfolio_metric_scope(case,identity)
+    if angle not in PROPOSALS:return None
+    owner=identity.get("publisher","")
+    hook=(f"I read about {owner}'s earlier work on bidding efficiency." if angle=="Historical publisher auction efficiency" else f"I read about {owner}'s earlier work on opt-in rewards and demand diversification.")
+    why="The named app appears in a paid-acquisition or introductory passage, while the seller-side results belong to the studio. Neither historical figures nor mediation are verified for the target app today."
+    return angle,why,hook,PROPOSALS[angle][1]

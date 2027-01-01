@@ -31,12 +31,29 @@ def age(x,today):
         return (today-date.fromisoformat((x.get("publication_date") or x.get("observed",""))[:10])).days
     except (ValueError,TypeError):return 999
 
-def origin(x):
-    # Paths and queries on one source are not independent corroboration.
-    host=(urlsplit(x.get("source","")).hostname or "").lower()
-    return host.removeprefix("www.")
+def origin(url):
+    # Conservative site grouping, not an ownership resolver. Collapse sibling
+    # subdomains on ordinary domains and common country-code second-level
+    # namespaces; do not claim unrelated sites under the same public suffix.
+    try:host=(urlsplit(url or "").hostname or "").lower().rstrip(".")
+    except ValueError:return ""
+    parts=host.split(".")
+    if len(parts)>2 and len(parts[-1])==2 and parts[-2] in {"co","com","net","org","gov","edu","ac","nom"}:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:]) if len(parts)>=2 else ""
 
-def evaluate(x, signals=(), *, bundle="", today=None):
+def origins(x):
+    # A hosted careers board is still publisher-controlled, not independent
+    # confirmation of the publisher's own announcement. A seller join reads
+    # both files; neither can independently corroborate that same event.
+    return {k for k in (origin(x.get(field)) for field in ("source","ownership_source","seller_source")) if k}
+
+def scope_domain(x):
+    if x.get("kind") not in feed.AUTHORIZATION_KINDS or x.get("bundle"):return ""
+    try:return (urlsplit(x.get("source") or "").hostname or "").lower()
+    except ValueError:return ""
+
+def evaluate(x, signals=(), *, bundle="", app_domain="", today=None):
     today=today or date.today()
     own=feed.publisher_key(x.get("company"))
     exact=bundle or x.get("bundle","")
@@ -45,7 +62,7 @@ def evaluate(x, signals=(), *, bundle="", today=None):
     points=base+(12 if 0<=days<=7 else 5 if 8<=days<=14 else 0)
     if days<0:points-=25
     if exact:points+=8
-    families={family};origins={origin(x)};support=[]
+    families={family};used_origins=origins(x);support=[]
     # Same-publisher signals may support the prospect; another app's
     # evidence must not be attributed to the app selected for research.
     # Generic discovery, same event family or same source never adds points.
@@ -55,10 +72,15 @@ def evaluate(x, signals=(), *, bundle="", today=None):
         if feed.appointment_pending(other,today) or other.get("effective_month","")>today.isoformat()[:7]:continue
         ob=other.get("bundle","")
         if ob and (not exact or ob!=exact):continue
+        # A company-level authorization from another developer domain is
+        # not evidence for the exact app being prioritized. Unknown domain
+        # also cannot establish the join.
+        scoped=scope_domain(other)
+        if other.get("kind") in feed.AUTHORIZATION_KINDS and not ob and (not scoped or scoped!=app_domain):continue
         f,_,why=kind_info(other)
-        host=origin(other)
-        if f in families or f in {"unknown","discovery"} or not host or host in origins:continue
-        families.add(f);origins.add(host);support.append(why+(" (publisher-level)" if not ob else ""))
+        hosts=origins(other)
+        if f in families or f in {"unknown","discovery"} or not hosts or hosts&used_origins:continue
+        families.add(f);used_origins.update(hosts);support.append(why+(" (publisher-level)" if not ob else ""))
     points+=min(36,18*len(support))
     if not exact:points-=18
     upcoming=feed.appointment_pending(x,today) or bool(x.get("effective_month","")>today.isoformat()[:7])

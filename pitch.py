@@ -1,5 +1,5 @@
 import re
-from case_actions import action_candidates, PROPOSALS, publisher_screen_rule_case, publisher_title_collision
+from case_actions import action_candidates, PROPOSALS, publisher_screen_rule_case, publisher_title_collision, portfolio_metric_scope, portfolio_metric_proposal
 from store_review_reasoning import review_opportunities
 from opportunity_reasoning import current_objectives, compare_opportunities, publisher_no_ads_policy, inventory_adjudication
 
@@ -629,6 +629,15 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
     features=identity.get("product_features",{})
     options=[]
     for case in evidence:
+        metric_scope=portfolio_metric_scope(case,identity)
+        if metric_scope:
+            if ad and not case.get("context_only") and (portfolio:=portfolio_metric_proposal(case,identity)):
+                angle,why,hook,line=portfolio
+                opt=_option(angle,93,why,hook+" "+line+" Open to a quick 15-minute call?",case["source"],extra=(base,))
+                opt["case_hook"]=hook
+                opt["case_exact_app"]=False
+                options.append(opt)
+            continue
         if case.get("context_only") or case.get("read_mode") in {"search preview","search preview only"}:
             continue
         if case.get("historical_ad_design")=="rewarded_opt_in" and case.get("exact_app") and case.get("read_mode") in {"page text","article extract"}:
@@ -1564,6 +1573,8 @@ def smart_linkedin(option,app,identity,usp):
         line="TapMind could test extra demand via a lightweight integration on eligible ads, measuring load time without interrupting editing or saving."
     elif angle=="Historical SDK latency strategy" and "show rate" in hook:
         line="TapMind could test incremental demand via a lightweight integration while monitoring show rate and net revenue per request."
+    if angle in {"Historical publisher auction efficiency","Historical publisher reward and demand diversification"}:
+        line=f"For {app}, "+("we could compare compatible incremental brand, agency and programmatic demand at unchanged ad frequency while monitoring operational overhead." if angle=="Historical publisher auction efficiency" else "we could compare incremental brand, agency and programmatic demand on eligible opt-in ads at unchanged rewards and frequency.")
     if angle=="Historical publisher screen-rule monetization":
         line=f"If those rules apply to {app}, we could compare eligible brand, agency and programmatic demand at unchanged screen rules and frequency."
     if angle=="Historical native MREC strategy" and (f.get("photo_tools") or f.get("photo_sharing")):

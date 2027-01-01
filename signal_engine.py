@@ -7,7 +7,7 @@ from datetime import date
 from email.utils import parsedate_to_datetime
 import threading
 from pitch import ranked_suggest, clean, implemented_format_evidence
-from case_actions import action_candidates, publisher_title_collision
+from case_actions import action_candidates, publisher_title_collision, portfolio_metric_scope
 from opportunity_reasoning import historical_supplier_constraint
 from appgoblin import signals
 from store_disclosure import store_badges, merge_ad_disclosure
@@ -1067,6 +1067,15 @@ class Desk:
                             if len(out["evidence"])>=8:
                                 break
                             continue
+                    metric_scope=portfolio_metric_scope(dict(title=row["title"],source=row["url"],
+                        partner_case=bool(key and host_matches(urlsplit(key).hostname,PARTNER_HOSTS)),read_mode=row["read_mode"],_text=row["_text"]),out["identity"] or {},allow_preview=not verified)
+                    if metric_scope:
+                        out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],
+                            "kind":"Historical publisher-level monetization; app-level attribution unverified" if verified else "Publisher-level monetization lead","scope":name,
+                            "exact_app":False,"monetization":metric_scope!="hold","acquisition":False,"context_only":not verified or metric_scope=="hold",
+                            "partner_case":True,"portfolio_metric_scope":metric_scope,"read_mode":row["read_mode"],"_text":row["_text"]})
+                        if len(out["evidence"])>=8:break
+                        continue
                     if key and host_matches(urlsplit(key).hostname,PARTNER_HOSTS) and out.get("identity"):
                         scope_proof=[]
                         scoped=multi_scope(out["identity"],row["title"],row["_text"],website_rows,ident,scope_proof)

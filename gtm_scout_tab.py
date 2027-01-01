@@ -599,8 +599,10 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
     from scout_priority import evaluate
     ranking_signals=tuple(opportunities)
     draft_signals=ranking_signals+tuple(x for x in archive if x.get("authorization_superseded_at"))
+    app_rows=feed.apps(c)
     def assessment(x):
-        return evaluate(x,ranking_signals,bundle=candidate_bundle(c,x,publisher_key))
+        bundle=candidate_bundle(c,x,publisher_key)
+        return evaluate(x,ranking_signals,bundle=bundle,app_domain=app_rows.get(bundle,{}).get("domain",""))
     def rank(x):
         prepared=safe_prepared(x)
         return ((prepared or {}).get("status")=="ready",
