@@ -44,8 +44,8 @@ PROPOSALS={
     ),
     "Historical rewarded connectivity access": (
         "Reward-cost-aware demand",
-        "If those rewarded units still run, TapMind could test eligible brand, agency and programmatic demand without increasing frequency or changing the free data benefit.",
-        "Hold reward size, frequency and eligibility fixed; compare net revenue per completed reward after connectivity costs, completion and retention, and protect connection success and paid-plan conversion.",
+        "If rewarded interstitial is still active and supported by the current adapter and demand mode, TapMind could explore incremental brand, agency and programmatic demand without changing frequency or the free data benefit.",
+        "Confirm exact rewarded interstitial format (not ordinary rewarded video), current OS, mediation adapter, demand mode and region eligibility. Hold reward size, frequency and eligibility fixed; compare net revenue per completed reward after connectivity costs, successful redemption and retention, and protect connection success and paid-plan conversion.",
     ),
     "Historical responsive banner geometry": (
         "Layout-preserving banner demand",
@@ -76,6 +76,11 @@ PROPOSALS={
         "Non-disruptive banner yield",
         "If banners still perform well, TapMind could add brand, agency and programmatic demand to those placements before considering more fullscreen interruptions.",
         "Compare net ad revenue per eligible banner request, total ARPDAU, retention, fullscreen frequency and IAP conversion.",
+    ),
+    "Historical app-open auction strategy": (
+        "App-open compatibility and auction competition",
+        "If app-open is still active and the current integration supports TapMind demand, we could explore additional brand, agency and programmatic competition at unchanged frequency.",
+        "Confirm current OS, mediation adapter, app-open format and demand mode eligibility. Keep caps, timing and floors fixed; compare net revenue per eligible app-open request, time to first core task, connection success and retention.",
     ),
     "Historical app-open frequency cap": (
         "App-open yield and user-experience protection",
@@ -210,7 +215,7 @@ def action_candidates(case,app):
     # A reward with a real service delivery cost must cover that cost;
     # additional demand is different from adding forced impressions or increasing the benefit.
     if p:=passage(r"\b(?:implemented|introduced|adopted|tested|rolled out|launched)\b[^.!?]{0,100}\brewarded interstitial ads?\b",r"\b(?:free (?:mobile )?data|internet access at no (?:monetary )?cost|no.cost internet access)\b",r"\b(?:watching an ad|watch an ad|in exchange for|opt[- ]in)\b",r"\b(?:ad frequency|frequency controls?|frequency caps?)\b"):
-        add("Historical rewarded connectivity access",f"I read how {app} previously used rewarded ads to offer free connectivity.","The documented reward is a service with a delivery cost; compare the incremental net yield of the existing opt-in placement, not simply more impressions.",10)
+        add("Historical rewarded connectivity access",f"I read how {app} previously used rewarded interstitial ads to offer free connectivity.","The documented reward is a service with a delivery cost; compare the incremental net yield of the existing opt-in placement, not simply more impressions.",10)
     # A responsive banner's size policy is a distinct UX intervention.
     # Do not attribute its historical format uplift to incremental demand.
     if p:=passage(r"\b(?:adopted|decided to adopt|implemented|tested|introduced|rolled out)\b[^.!?]{0,100}\badaptive banners?\b",r"\b(?:screen sizes?|device orientations?|screen dimensions?)\b",r"\b(?:user experience|engagement|CTR|click.through|layout)\b"):

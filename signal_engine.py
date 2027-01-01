@@ -261,7 +261,7 @@ def case_matches_app_descriptor(app, title, body, ident=""):
         return True
     rest=re.sub(r"\bwi\s+fi\b","wifi",clean(app[len(brand):]))
     text=re.sub(r"\bwi\s+fi\b","wifi",text)
-    tokens={w for w in rest.split() if len(w)>=3 and w not in {"app","game","free","the","and","for","with","pro","mobile","android","ios","new"}}
+    tokens={w for w in rest.split() if len(w)>=3 and w not in {"app","game","free","the","and","for","with","pro","mobile","android","ios","new","internet","online","access","connectivity","data","service","services"}}
     if len(tokens)<2:return False
     matched=tokens.intersection(text.split())
     return len(matched)>=2 and len(matched)/len(tokens)>=.66 and bool(re.search(r"\b(?:app|application|mobile game)\b",text))
@@ -1265,6 +1265,20 @@ class Desk:
                         or exact_store_brand_case(out["identity"] or {},row["title"],row["_text"],ident)
                         or partner_named_app_case(out["identity"] or {},row["title"],row["_text"],ident)))
                     app_exact=linked_outcome or named_app_scope
+                    # Flagship brand stories can cover multiple distinct products. A
+                    # shared company/domain or generic feature does not establish
+                    # the target variant. Preserve a case as context if the
+                    # distinctive store descriptor is absent.
+                    if (verified and host_matches(host,PARTNER_HOSTS) and short_app!=app
+                            and in_title and re.search(r"\bflagship (?:app|application|product|game)\b",article_body,re.I)
+                            and not linked_outcome and not case_matches_app_descriptor(app,row["title"],article_body,ident)
+                            and not re.search(r"(?<!\w)"+re.escape(app)+r"(?!\w)",article_body,re.I)):
+                        out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],
+                            "kind":"Flagship brand case; target app not verified","scope":lookup_name,
+                            "exact_app":False,"monetization":False,"acquisition":False,"context_only":True,
+                            "partner_case":True,"read_mode":row["read_mode"],"_text":row["_text"]})
+                        if len(out["evidence"])>=8:break
+                        continue
                     scope=brand if app_exact or strong_short or liveops_signal or (in_title and acquisition and not yield_signal) else lookup_name
                     if verified and publisher_title_collision(dict(title=row["title"],source=row["url"],
                         partner_case=host_matches(host,PARTNER_HOSTS),read_mode=row["read_mode"],_text=article_body),out["identity"] or {}):

@@ -266,12 +266,52 @@ def publisher_key(name):
     n=re.sub(r"\b(?:inc|llc|ltd|limited|gmbh|corp|corporation|co)\b","",str(name or "").lower())
     return " ".join(re.findall(r"\w+",n))
 
+CONTACTED_KEY="previously_contacted_v1"
+CONTACTED_LABEL="Previously contacted; verify owner/history"
+
+def contacted(c):
+    rows=get(c,"aux_attempts",{}).get(CONTACTED_KEY,[])
+    # Fail closed on damaged state: do not produce new outreach.
+    if not isinstance(rows,list) or len(rows)>5000 or any(
+            not isinstance(x,dict) or set(x)!={"owner","bundle"} or
+            any(not isinstance(v,str) or len(v)>250 for v in x.values()) or
+            not (x["owner"] or x["bundle"]) for x in rows):
+        raise ValueError("Invalid previous contact history; review private checkpoint.")
+    return rows
+
+def set_contacted(c,company="",bundle="",remove=None):
+    aux=get(c,"aux_attempts",{})
+    rows=contacted(c)
+    if remove is not None:
+        if remove not in rows:raise ValueError("Contact history changed; review again.")
+        rows=[x for x in rows if x!=remove]
+    else:
+        if any(v in company for v in ("@","://","/")):raise ValueError("Use publisher name, not contact details.")
+        owner=publisher_key(company)
+        if bundle and not re.fullmatch(r"(?:[0-9]{5,15}|[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)",bundle):
+            raise ValueError("Use exact store app ID.")
+        if len(owner)>250 or not (owner or bundle):raise ValueError("Use publisher or exact app ID.")
+        row={"owner":owner,"bundle":bundle}
+        if row not in rows:
+            if len(rows)>=5000:raise ValueError("Contact history limit.")
+            rows=rows+[row]
+    aux[CONTACTED_KEY]=rows
+    put(c,"aux_attempts",aux)
+
+def previously_contacted(c,company="",bundle=""):
+    registered=apps(c)
+    def owners(owner,ident):
+        return {v for v in (publisher_key(owner),publisher_key((registered.get(ident) or {}).get("company",""))) if v}
+    current=owners(company,bundle)
+    return any((bundle and row["bundle"]==bundle) or current.intersection(owners(row["owner"],row["bundle"])) for row in contacted(c))
+
 def prospect_hold(c,company="",bundle="",domain=""):
     """Private publisher/ID/domain exclusion. Never store contact details."""
     # User explicitly excludes general-purpose AI assistant apps, not all
     # apps by a broad publisher or all domains owned by a conglomerate.
     domain=str(domain or "").casefold()
     if domain in {"chatgpt.com","openai.com","claude.ai","gemini.google.com"} or bundle in {"com.openai.chatgpt","com.anthropic.claude","com.google.android.apps.bard"}:return True
+    if previously_contacted(c,company,bundle):return True
     excluded=set(get(c,"suppressed_publishers",[]))
     normalized={publisher_key(x) for x in excluded}
     domains={x.casefold() for x in excluded if "." in x}

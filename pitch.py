@@ -49,8 +49,9 @@ def documented_paid_inventory(text):
     Do not infer active placements, outcomes, or mediation from historical copy.
     """
     families = (
+        ("rewarded interstitial", r"rewarded interstitial(?: ads?| placements?| units?| inventory)?"),
         ("rewarded video", r"rewarded (?:video )?ads?|rewarded (?:ad )?(?:placements?|inventory|units?)"),
-        ("interstitial", r"interstitial(?: video)? (?:ads?|placements?|units?|inventory)|interstitials"),
+        ("interstitial", r"(?<!rewarded )interstitial(?: video)? (?:ads?|placements?|units?|inventory)|(?<!rewarded )interstitials"),
         ("banner", r"banner (?:ads?|placements?|units?|inventory)|display banners"),
         ("native", r"native (?:ads?|placements?|units?|inventory)"),
         ("in-stream video", r"(?:in[- ]stream|pre[- ]roll|mid[- ]roll) (?:video )?(?:ads?|placements?|units?|inventory)"),

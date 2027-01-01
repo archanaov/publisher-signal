@@ -218,7 +218,7 @@ def execute(c,change,*,research=None,ready=None):
             with c:
                 from gtm_scout_tab import is_completed
                 if is_completed(c,card):
-                    value={"status":"hold","qualification":"Already contacted / on hold · verify owner and timing","draft_reason":"Private relationship hold; no outreach draft."}
+                    value={"status":"hold","qualification":feed.CONTACTED_LABEL if feed.previously_contacted(c,card.get("company",""),card.get("bundle","")) else "Already contacted / on hold · verify owner and timing","draft_reason":"Private relationship hold; no outreach draft."}
                 complete(c,key,value,blocked)
         finished+=1
         if blocked:return {"finished":finished,"status":"Provider pause · no further automatic research today"}

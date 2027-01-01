@@ -440,7 +440,7 @@ def render_research(st,x,key,c=None):
         st.caption("Registered store ownership is a clue, not proof of current inventory or audience. Research checks the selected app again.")
     target=st.text_input("App ID or company (verify identity before outreach)",value=inferred or x.get("company",""),max_chars=250,key="scout_research_target_"+key,on_change=reset_poc_verification)
     if c is not None and (feed.prospect_hold(c,company=target,bundle=target,domain=target) or feed.prospect_hold(c,x.get("company",""),x.get("bundle",""))):
-        st.info("Already contacted / on hold — verify owner and timing. No draft.")
+        st.info(feed.CONTACTED_LABEL+" — no draft." if feed.previously_contacted(c,target,target) or feed.previously_contacted(c,x.get("company",""),x.get("bundle","")) else "Already contacted / on hold — verify owner and timing. No draft.")
         return
     exact_target=explicit_target(target)
     # Confirmation belongs to a specific entered app, not just the publisher
@@ -514,7 +514,7 @@ def render_research(st,x,key,c=None):
     st.caption("Research checked: "+datetime.fromtimestamp(time.time()-(time.monotonic()-record[4]),timezone.utc).date().isoformat()+" (UTC; check date, not metric period)")
     from scout_outreach import store_id
     if c is not None and (is_completed(c,dict(company=identity.get("publisher",""),bundle=store_id(identity))) or feed.prospect_hold(c,identity.get("publisher",""),target)):
-        st.info("Resolved app or publisher was already contacted / is on hold — verify owner and timing. No draft.")
+        st.info(feed.CONTACTED_LABEL+" — no draft." if feed.previously_contacted(c,identity.get("publisher",""),store_id(identity)) else "Resolved app or publisher was already contacted / is on hold — verify owner and timing. No draft.")
         return
     # The same publisher may acquire a fresh signal while a research panel
     # stays open. Use the authoritative feed's related events just as the
@@ -594,7 +594,7 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
     def safe_prepared(x):
         prepared=auto_matching(auto_records,x,publisher_key,resolved_bundle=candidate_bundle(c,x,publisher_key),related_signals=draft_signals)
         if prepared and is_completed(c,dict(x,bundle=prepared.get("bundle",""))):
-            return {"status":"hold","qualification":"Existing relationship / on hold","draft_reason":"Verify owner and timing; no outreach draft."}
+            return {"status":"hold","qualification":feed.CONTACTED_LABEL if feed.previously_contacted(c,x.get("company",""),prepared.get("bundle","")) else "Existing relationship / on hold","draft_reason":"Verify owner and timing; no outreach draft."}
         return prepared
     from scout_priority import evaluate
     ranking_signals=tuple(opportunities)
@@ -682,6 +682,10 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
                     if x.get("programmatic_evidence") and x["programmatic_evidence"]!=x["source"]:st.link_button("Advertising evidence",x["programmatic_evidence"])
             key=lead_id(x)
             render_research(st,x,key,c)
+            if st.button("Previously contacted — review history",key="scout_contacted_"+key):
+                with change(c,p,shared):
+                    with c:feed.set_contacted(c,x["company"],x.get("bundle",""))
+                st.rerun()
             if st.button("Already in discussion / testing — hold",key="scout_hold_"+key):
                 with change(c,p,shared):
                     with c:
@@ -713,7 +717,30 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
         with st.expander(f"Hold / verify owner and timing — updates for previously contacted publishers ({len(updates)})"):
             for x in updates[:30]:
                 st.write(lead_view(x)["title"]+" · "+x["kind"])
+                if feed.previously_contacted(c,x.get("company",""),x.get("bundle","")):
+                    st.caption(feed.CONTACTED_LABEL+" — no outreach draft.")
                 st.link_button("Source update",x["source"])
+    with st.expander("Previously contacted — verify owner/history"):
+        st.caption("Record only a publisher name or exact app ID. No private contact details; new seller changes stay visible for review, not cold outreach.")
+        prior=feed.contacted(c)
+        for row in prior:
+            st.write((row["owner"] or row["bundle"])+(" · "+row["bundle"] if row["owner"] and row["bundle"] else ""))
+            st.caption(feed.CONTACTED_LABEL)
+        with st.form("scout_history_add"):
+            owner=st.text_input("Previously contacted publisher",max_chars=250)
+            bundle=st.text_input("Previously contacted exact app ID (optional)",max_chars=250)
+            if st.form_submit_button("Save previous contact"):
+                try:
+                    with change(c,p,shared):
+                        with c:feed.set_contacted(c,owner,bundle.strip())
+                    st.rerun()
+                except ValueError:st.warning("Enter a publisher or valid exact store app ID.")
+        if prior:
+            sel=st.selectbox("Review record before clearing",range(len(prior)),format_func=lambda j:(prior[j]["owner"]+" "+prior[j]["bundle"]).strip(),key="scout_history_select")
+            if st.button("Clear reviewed previous contact",key="scout_history_clear"):
+                with change(c,p,shared):
+                    with c:feed.set_contacted(c,remove=prior[sel])
+                st.rerun()
     with st.expander("Private outreach holds / existing relationships"):
         st.caption("Already in discussion, testing, live, or not a prospect: verify owner and timing. Held publishers stay out of new drafts even after a new seller signal.")
         raw=st.text_area("Publisher names, exact app IDs or developer domains (one per line)", "\n".join(feed.get(c,"suppressed_publishers",[])),key="scout_private_hold")

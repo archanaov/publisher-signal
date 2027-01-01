@@ -1,6 +1,8 @@
 import os
 from contextlib import nullcontext
 from math import ceil
+from hashlib import sha256
+from pathlib import Path
 from urllib.parse import urlsplit
 import streamlit as st
 from signal_engine import Desk
@@ -27,6 +29,29 @@ def load_domain_directory():
     return build_directory()
 
 st.set_page_config(page_title="Publisher Signal",page_icon="📡")
+# Fingerprint only explicit public source files. No database, environment,
+# secret, user input, cache or credential participates. The marker verifies
+# deployed source bytes without spending a research request.
+def source_build_id():
+    files=("analyze_outreach.py","app.py","appgoblin.py","apple_lookup.py",
+           "brief_cache.py","business_reports.py","case_actions.py","domain_library.py",
+           "evidence_library.py","geo_batch.py","gtm_scout_core.py","gtm_scout_evidence.py",
+           "gtm_scout_feed.py","gtm_scout_tab.py","multi_case_scope.py","opportunity_reasoning.py",
+           "pitch.py","public_google.py","public_partner.py","publisher_context.py",
+           "qa_budget.py","revenue_model.py","scout_appads.py","scout_auto.py",
+           "scout_discovery.py","scout_outreach.py","scout_priority.py","scout_shared.py",
+           "sec_research.py","signal_engine.py","source_catalog.py","store_disclosure.py",
+           "store_review_reasoning.py","streamlit_app.py","website_research.py")
+    digest=sha256()
+    try:
+        for name in files:
+            digest.update(name.encode("utf-8")+b"\0")
+            digest.update(Path(__file__).with_name(name).read_bytes()+b"\0")
+    except OSError:
+        return "unavailable"
+    return digest.hexdigest()[:12]
+
+st.sidebar.caption("Source build: "+source_build_id())
 st.title("Publisher Signal")
 st.caption("Research an app or publisher using public evidence. Drafts only.")
 if PUBLIC_QA:

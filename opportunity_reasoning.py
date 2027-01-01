@@ -144,6 +144,7 @@ def documented_format(option, family):
     if family != "placement" or not option.get("case_exact_app"):
         return None
     angle=option.get("angle","").casefold()
+    if "rewarded connectivity access" in angle or "rewarded interstitial" in angle:return "rewarded-interstitial"
     groups=(
         ("rewarded", r"\breward(?:ed|s)?\b"),
         ("banner", r"\bbanners?\b"),
@@ -160,10 +161,11 @@ def documented_format(option, family):
     return matches[0] if len(matches)==1 else None
 
 FORMAT_VALIDATION={
+    "rewarded-interstitial":"Verify the exact rewarded interstitial adapter, OS and demand eligibility; keep reward, timing, frequency and opt-in/skip experience fixed; compare net revenue after reward delivery cost, successful redemption and purchase conversion.",
     "rewarded":"Keep reward amount, eligibility and frequency fixed when testing bid demand; compare completion and reward uptake.",
     "banner":"Keep layout and refresh policy constant; compare net revenue, viewability and render performance.",
     "native":"Keep the content flow and layout constant; compare net revenue, viewability and engagement.",
-    "app-open":"Keep the existing frequency cap and startup experience; compare net revenue and time to content.",
+    "app-open":"Verify app-open adapter, OS and demand eligibility; keep placement timing and cap fixed; compare net per eligible app-open request and time to first core task or connection.",
     "interstitial":"Keep natural breaks and frequency unchanged; compare net yield and retention.",
     "video":"Keep ad-break frequency and content playback intact; compare net yield and completion.",
 }
@@ -205,7 +207,7 @@ def compare_opportunities(options, selected):
         elif evidence.startswith("Previously read") and not chosen_evidence.startswith("Previously read"):
             reason="This alternative relies on an older read that was not refreshed; verify it before prioritizing."
         elif format_comparison:
-            reason="The app has two documented historical format strategies, so this is a distinct test rather than more of the same demand. Confirm both placements remain eligible. "+FORMAT_VALIDATION[selected_format]+" For the alternative: "+FORMAT_VALIDATION[alt_format]
+            reason="The app has two documented historical format strategies, so this is a distinct test rather than more of the same demand. Confirm both placements remain eligible; the historical outcomes use potentially different denominators and cannot be added or interpreted as comparable uplift. "+FORMAT_VALIDATION[selected_format]+" For the alternative: "+FORMAT_VALIDATION[alt_format]
         elif item.get("case_exact_app") and selected.get("case_exact_app"):
             reason="Both refer to documented historical app evidence; compare the chosen experiment first, without assuming either setup is still live."
         elif selected.get("level")=="qualification":

@@ -53,6 +53,10 @@ class PublicQAGuardrails(unittest.TestCase):
             at.run(timeout=30)
             self.assertFalse(at.exception)
             self.assertFalse(at.tabs)
+            marker=next(item.value for item in at.sidebar.caption if item.value.startswith("Source build: "))
+            self.assertRegex(marker,r"^Source build: [a-f0-9]{12}$")
+            # Fingerprint is available on form render, without a provider call.
+            research.assert_not_called()
             self.assertFalse(at.get("file_uploader"))
             with self.assertRaises(KeyError):
                 at.session_state["brief"]
