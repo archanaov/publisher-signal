@@ -25,6 +25,8 @@ def lookup(identifier, country='US'):
 def identity(app, store_signals, article_key):
     body=str(app.get('description') or '')[:18000]
     notes=str(app.get('releaseNotes') or '')[:1200]
+    from store_disclosure import _positive, before_unrelated
+    ads=_positive(r'(?:contains ads|ad.supported|supported by ads|watch an ad to)',before_unrelated(body))
     rules=store_signals(body+'\nWhat’s new\n'+notes)
     site=article_key(app.get('sellerUrl') or '')
     if not site and app.get('sellerUrl','').startswith('http://'):
@@ -34,8 +36,9 @@ def identity(app, store_signals, article_key):
     # Apple does not have Google's universal Contains ads indicator.
     return {'app':app['trackName'],'publisher':app.get('sellerName') or app['artistName'],
             'source':app['trackViewUrl'],'platform':'iOS','store_id':str(app['trackId']),
-            'bundle_id':app.get('bundleId'),'category':app.get('primaryGenreName'),
-            'ads_disclosed':bool(re.search(r'\b(?:contains ads|ad.supported|supported by ads|watch an ad to)\b',body,re.I)),
+            'bundle_id':app.get('bundleId'),'category':app.get('primaryGenreName'),'store_read_mode':'official metadata',
+            'ads_disclosed':ads,
+            'ad_disclosure_mode':'official metadata' if ads else None,
             'official_sites':(urlsplit(site).hostname,) if site else (),
             'website_links':[{'url':site,'role':'website'}] if site else [],
             **rules}

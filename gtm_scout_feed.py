@@ -692,11 +692,17 @@ def daily(c,clock=None,net=None,max_checks=8):
     if isinstance(n,core.Net):n.approved_hosts.update(hosts)
     import scout_discovery
     discovery_results={}
-    for w in sorted(discovery,key=lambda w:get(c,"aux_attempts",{}).get("discover:"+hashlib.sha256(w["url"].encode()).hexdigest()[:24],0))[:1]:
-        if c.execute("select count(*) from budget where t>?",(time.time()-DAY,)).fetchone()[0]>core.GLOBAL_CAP-6:break
-        if not w.get("approved"):continue
+    discovery_state=get(c,"aux_attempts",{})
+    due_discovery=sorted((w for w in discovery if w.get("approved")
+                          and t-discovery_state.get("discover:"+hashlib.sha256(w["url"].encode()).hexdigest()[:24],0)>=DAY),
+                         key=lambda w:discovery_state.get("discover:"+hashlib.sha256(w["url"].encode()).hexdigest()[:24],0))
+    deferred=[]
+    for index,w in enumerate(due_discovery):
+        if index or c.execute("select count(*) from budget where t>?",(time.time()-DAY,)).fetchone()[0]>core.GLOBAL_CAP-6:
+            deferred.append(w["url"]);continue
         try:discovery_results["app discovery "+w["url"]]=scout_discovery.check(c,n,w,t,__import__(__name__) if __name__!="__main__" else __import__("gtm_scout_feed"),core)
         except Exception as e:discovery_results["app discovery "+w["url"]]="failed: "+str(e)[:150]
+    if deferred:discovery_results["discovery rotation"]={"checked":[],"failed":[],"deferred":deferred}
     out=run_daily(c,n,t,max_checks);out["aux"].update(discovery_results)
     import scout_appads
     try:out["aux"]["direct app-ads.txt"]=scout_appads.check_due(c,n,t,__import__("gtm_scout_feed"),core)

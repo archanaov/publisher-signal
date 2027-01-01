@@ -1,12 +1,12 @@
 """Bounded, source-backed app discovery through the sole Scout Net."""
-import re, json, html, hashlib, email.utils
+import re, json, html, hashlib, email.utils, http.client
 from urllib.parse import urlsplit,parse_qs
 from datetime import datetime
 from html.parser import HTMLParser
 import xml.etree.ElementTree as ET
 
 STORE=re.compile(r"https://(?:play\.google\.com/store/apps/details\?[^\s\"'<>]+|apps\.apple\.com/[^\s\"'<>]+)")
-SIGNAL=re.compile(r"\b(?:launch(?:ed|es)?|release(?:d|s)?|growth|growing|downloads|installs|ad monetization|advertising revenue|rewarded ads|programmatic|funding)\b",re.I)
+SIGNAL=re.compile(r"\b(?:launch(?:ed|es)?|release(?:d|s)?|growth|growing|grown|grew|downloads|installs|ad monetization|advertising revenue|rewarded ads|programmatic|funding)\b",re.I)
 
 def store_key(url):
     u=urlsplit(html.unescape(url))
@@ -20,30 +20,66 @@ def store_key(url):
     return None
 
 class Body(HTMLParser):
-    def __init__(self):super().__init__();self.links=[];self.text=[];self.skip=0
+    # Prefer article/main content to navigational/related-product links.
+    BLOCKS={"p","h1","h2","h3","div","li","section","br"}
+    SKIP={"script","style","nav","footer","aside","noscript"}
+    def __init__(self):
+        super().__init__();self.links=[];self.text=[];self.skip=0
+        self.inside=0;self.has_main=False;self.main_links=[];self.main_text=[];self.restricted=False
     def handle_starttag(self,tag,attrs):
-        if tag in {"script","style","nav","footer"}:self.skip+=1
-        if tag=="a" and not self.skip:
-            link=dict(attrs).get("href","")
-            if store_key(link):self.links.append(link)
+        a=dict(attrs)
+        if tag=="meta" and a.get("name","").lower() in {"robots","tapmindscout"} and re.search(r"\b(?:noai|noarchive)\b",a.get("content",""),re.I):self.restricted=True
+        if tag in self.SKIP:self.skip+=1
+        if self.skip:return
+        if tag in {"article","main"}:self.inside+=1;self.has_main=True
+        if tag in self.BLOCKS:self.handle_data("\n")
+        if tag=="a":
+            link=a.get("href","")
+            if store_key(link):
+                self.links.append(link)
+                if self.inside:self.main_links.append(link)
     def handle_endtag(self,tag):
-        if tag in {"script","style","nav","footer"}:self.skip=max(0,self.skip-1)
+        if tag in self.SKIP:self.skip=max(0,self.skip-1);return
+        if self.skip:return
+        if tag in self.BLOCKS:self.handle_data("\n")
+        if tag in {"article","main"}:self.inside=max(0,self.inside-1)
     def handle_data(self,data):
-        if not self.skip:self.text.append(data)
+        if not self.skip:
+            self.text.append(data)
+            if self.inside:self.main_text.append(data)
+    def content(self):
+        return (" ".join(self.main_text if self.has_main else self.text),
+                self.main_links if self.has_main else self.links)
+
+def scoped_signal(text,app):
+    # A random store link and an unrelated growth/funding headline are
+    # insufficient: the event wording and exact app must be locally bound.
+    # Never promote prospective, negated, or comparison-only claims.
+    name=re.escape(" ".join(str(app).split()))
+    for sentence in re.split(r"[.!?]\s+|[\r\n]+",str(text)):
+        sentence=" ".join(sentence.split())
+        m=re.search(r"(?<!\w)"+name+r"(?!\w)",sentence,re.I)
+        if not m:continue
+        for signal in SIGNAL.finditer(sentence):
+            lo=min(m.start(),signal.start());hi=max(m.end(),signal.end())
+            if hi-lo>180:continue
+            if re.search(r"\b(?:will|plans? to|hopes? to|aims? to|could|might|not|never|unrelated|similar (?:app|game)|for example|competitors?|rivals?|versus|compared (?:with|to))\b",sentence,re.I):continue
+            return signal.group(0).lower()
+    return ""
 
 def exact_android(net,bundle):
     from public_google import Page
     url="https://play.google.com/store/apps/details?id="+bundle+"&hl=en"
     p=Page();p.feed(net.get(url))
-    if p.restrictions():return None
+    if p.restrictions():raise ValueError("Store listing restrictions")
     for x in p.structured:
         if not isinstance(x,dict) or x.get("@type")!="SoftwareApplication" or x.get("operatingSystem")!="ANDROID" or store_key(x.get("url",""))!=bundle:continue
         who=x.get("author",{})
         if not isinstance(who,dict) or not x.get("name") or not who.get("name"):continue
-        first=re.split(r"\b(?:About this (?:app|game)|Data safety|Ratings and reviews|Similar apps|Similar games)\b"," ".join(p.visible)[:12000],maxsplit=1,flags=re.I)[0]
-        if not re.search(r"\bcontains ads\b",first,re.I):return None
+        from store_disclosure import store_badges
+        if not store_badges(" ".join(p.visible))["ads_disclosed"]:return None
         return dict(app=x["name"],publisher=who["name"],source=url,ads_disclosed=True,website_links=[{"url":who["url"],"role":"website"}] if who.get("url") else [])
-    return None
+    raise ValueError("No exact current Android listing identity")
 
 def exact_ios(net,ident,known):
     if not known or not known.get("ad_evidence"):return None
@@ -53,22 +89,45 @@ def exact_ios(net,ident,known):
     x=results[0]
     if x.get("artistName")!=known["company"] or not x.get("trackName"):return None
     return dict(app=x["trackName"],publisher=x["artistName"],source=x["trackViewUrl"],website_links=[{"role":"website","url":known["website"]}],ad_evidence=known["ad_evidence"])
+PROGRESS="discovery_progress_v1"
+ARTICLE_LIMIT=40
+LINK_LIMIT=100
+
 def check(c,net,watch,clock,feed,core):
+    """Resume bounded article/store validation; never mark an incomplete
+    article reviewed or claim complete coverage on failed reads."""
     url=feed.public_url(watch["url"])
     if not watch.get("approved"):raise ValueError("Reviewed official or industry RSS required")
     key="discover:"+hashlib.sha256(url.encode()).hexdigest()[:24]
     state=feed.get(c,"aux_attempts",{})
     if clock-state.get(key,0)<feed.DAY:return "not due"
+    histories=state.get(PROGRESS,{})
+    if not isinstance(histories,dict):raise ValueError("Invalid discovery progress")
+    allowed={key}|{"discover:"+hashlib.sha256(w["url"].encode()).hexdigest()[:24] for w in feed.get(c,"discovery_watches",[]) if w.get("approved")}
+    histories={k:v for k,v in histories.items() if k in allowed}
+    progress=histories.get(key,{})
+    if not isinstance(progress,dict) or len(progress)>ARTICLE_LIMIT:raise ValueError("Invalid discovery progress")
+    for digest,record in progress.items():
+        if (not re.fullmatch(r"[a-f0-9]{64}",digest) or not isinstance(record,dict)
+                or type(record.get("at")) not in (int,float) or not 0<record["at"]<=clock
+                or not isinstance(record.get("ids"),list) or len(record["ids"])>LINK_LIMIT
+                or any(not isinstance(i,str) or not re.fullmatch(r"(?:[0-9]{5,15}|[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)",i) for i in record["ids"])):
+            raise ValueError("Invalid discovery progress")
     state[key]=clock;feed.put(c,"aux_attempts",state);c.commit()
     raw=net.get(url)
     if re.search(r"<!DOCTYPE|<!ENTITY",raw,re.I):raise ValueError("XML entities prohibited")
-    tree=ET.fromstring(raw);items=tree.findall("./channel/item") or tree.findall("{http://www.w3.org/2005/Atom}entry")
+    tree=ET.fromstring(raw)
+    if tree.tag=="rss" and tree.find("./channel") is not None:items=tree.findall("./channel/item")
+    elif tree.tag=="{http://www.w3.org/2005/Atom}feed":items=tree.findall("{http://www.w3.org/2005/Atom}entry")
+    else:raise ValueError("Invalid RSS or Atom feed")
     seen=set(feed.get(c,key,[]));added=[];reads=0;store_reads=0
+    result={"checked":[url],"failed":[],"deferred":[]}
     def field(e,k):
         x=e.find(k)
         if x is None:x=e.find("{http://www.w3.org/2005/Atom}"+k)
         return "" if x is None else (x.text or x.attrib.get("href") or "")
-    for item in items[:40]:
+    candidates={}
+    for item in items[:ARTICLE_LIMIT]:
         headline=field(item,"title");link=field(item,"link");date=field(item,"pubDate") or field(item,"published")
         if not headline or not SIGNAL.search(headline) or not date or not link or link in seen:continue
         try:
@@ -76,27 +135,62 @@ def check(c,net,watch,clock,feed,core):
             except (TypeError,ValueError):day=datetime.fromisoformat(date.replace("Z","+00:00")).date().isoformat()
             if not core.recent(day) or urlsplit(feed.public_url(link)).hostname!=urlsplit(url).hostname:continue
         except (TypeError,ValueError):continue
-        if reads>=3 or store_reads>=3:break
+        candidates.setdefault(link,(headline,day,hashlib.sha256(link.encode()).hexdigest()))
+    present={item[2] for item in candidates.values()}
+    progress={k:v for k,v in progress.items() if k in present}
+    # Oldest attempted first: a single broken article must not starve all
+    # other articles on each future daily scan.
+    stop=False
+    for link,(headline,day,digest) in sorted(candidates.items(),key=lambda x:progress.get(x[1][2],{}).get("at",0)):
+        if stop or reads>=3 or store_reads>=3:
+            result["deferred"].append(link);continue
         reads+=1
+        prior=progress.setdefault(digest,{"at":clock,"ids":[]})
+        prior["at"]=clock
+        checked=set(prior["ids"])
         try:
-            body=Body();body.feed(net.get(link));text=" ".join(body.text)
-            if not SIGNAL.search(text):continue
-            for app_url in dict.fromkeys(body.links):
-                if store_reads>=3:break
-                ident=store_key(app_url)
-                if not ident or feed.prospect_hold(c,(feed.apps(c).get(ident) or {}).get("company",""),ident,(feed.apps(c).get(ident) or {}).get("domain","")):continue
-                store_reads+=1
-                if ident.isdigit():
-                    known=feed.apps(c).get(ident,{})
-                    if not core.recent(known.get("ad_evidence_at","")):continue
-                    i=exact_ios(net,ident,known)
-                else:i=exact_android(net,ident)
-                if not i or feed.prospect_hold(c,i.get("publisher",""),ident):continue
-                if not re.search(r"(?<!\w)"+re.escape(i["app"])+r"(?!\w)",text,re.I):continue
-                try:feed.add_app(c,i,ident)
-                except ValueError:pass
-                added.append(feed.make_card("Verified app discovery","Reviewed public source",i["publisher"],link,feed.stamp(clock),app=i["app"],bundle=ident,store=i["source"],event=day,publication_date=day,programmatic_evidence=i.get("ad_evidence") or i["source"],reason=headline[:160]+"; verified advertising evidence. DAU and traffic GEO remain unknown.",qualification="Research candidate"))
-            seen.add(link)
-        except (ValueError,TypeError,OSError):continue
-    feed.append_cards(c,added);feed.put(c,key,sorted(seen)[-500:]);c.commit()
-    return "checked: "+str(len(added))+" app research candidates"
+            body=Body();body.feed(net.get(link))
+            if body.restricted:raise ValueError("Article restrictions")
+            text,links=body.content()
+        except (ValueError,TypeError,OSError,http.client.HTTPException):
+            result["failed"].append(link);stop=True;continue
+        result["checked"].append(link)
+        if not SIGNAL.search(text):
+            seen.add(link);progress.pop(digest,None);continue
+        identities=list(dict.fromkeys(i for i in (store_key(v) for v in links) if i))
+        if len(identities)>LINK_LIMIT:
+            # An unbounded portfolio index is not an exact article signal.
+            result["failed"].append(link);continue
+        for ident in identities:
+            if ident in checked:continue
+            known=feed.apps(c).get(ident,{})
+            if feed.prospect_hold(c,known.get("company",""),ident,known.get("domain","")):
+                checked.add(ident);continue
+            if ident.isdigit() and not core.recent(known.get("ad_evidence_at","")):
+                # Unknown iOS ad support remains unqualified, so do not
+                # consume a lookup solely to reconfirm its public name.
+                checked.add(ident);continue
+            if store_reads>=3:
+                result["deferred"].append(link);break
+            store_reads+=1
+            try:
+                i=exact_ios(net,ident,known) if ident.isdigit() else exact_android(net,ident)
+            except (ValueError,TypeError,OSError,http.client.HTTPException):
+                result["failed"].append(link);stop=True;break
+            checked.add(ident)
+            if not i or feed.prospect_hold(c,i.get("publisher",""),ident):continue
+            association=scoped_signal(text,i["app"])
+            if not association:continue
+            try:feed.add_app(c,i,ident)
+            except ValueError:pass
+            added.append(feed.make_card("Verified app discovery","Reviewed public source",i["publisher"],link,feed.stamp(clock),app=i["app"],bundle=ident,store=i["source"],event=day,publication_date=day,programmatic_evidence=i.get("ad_evidence") or i["source"],
+                reason=f"Article associates {i['app']} with {association} language; exact store advertising evidence. Verify the commercial opportunity, DAU and traffic GEO before outreach.",qualification="Research candidate"))
+        if set(identities)<=checked:
+            seen.add(link);progress.pop(digest,None)
+        else:
+            prior["ids"]=sorted(checked)
+    histories[key]=progress
+    # Re-read aux state in case the shared network ledger updated it.
+    state=feed.get(c,"aux_attempts",{});state[PROGRESS]=histories
+    feed.append_cards(c,added);feed.put(c,key,sorted(seen)[-500:]);feed.put(c,"aux_attempts",state);c.commit()
+    return {**result,"candidates":len(added)}

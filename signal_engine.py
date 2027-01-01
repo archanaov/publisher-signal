@@ -10,6 +10,7 @@ from pitch import ranked_suggest, clean, implemented_format_evidence
 from case_actions import action_candidates
 from opportunity_reasoning import historical_supplier_constraint
 from appgoblin import signals
+from store_disclosure import store_badges, merge_ad_disclosure
 from apple_lookup import lookup as apple_lookup, identity as apple_identity
 from website_research import store_links, merge_links, navigation, product_facts, match_seed, lifecycle_notice
 from source_catalog import catalog_matches
@@ -554,7 +555,7 @@ def clean_store_title(title):
     return " - ".join(parts).strip()
 
 def store_signals(text):
-    from store_disclosure import before_unrelated, iap_in_primary
+    from store_disclosure import before_unrelated, iap_in_primary, child_audience_disclosed
     own_listing=before_unrelated(text)
     found=[]
     patterns=(
@@ -587,6 +588,7 @@ def store_signals(text):
         sections=re.split(r"\bWhat[’']?s new\b\s*[:–-]\s*",text,maxsplit=1,flags=re.I)
     notes=re.split(r"\n\s*(?:#{1,6}\s+|App support|Data safety|About the developer|More by|Similar games|Flag as inappropriate)",sections[1],maxsplit=1,flags=re.I)[0][:600] if len(sections)==2 else ""
     features={
+        "child_directed":child_audience_disclosed(text),
         "financial_transactions":bool(re.search(r"\b(?:digital bank|e.wallet|wallet|banking|savings?|credit cards?|financial services|payments?)\b",main,re.I) and re.search(r"\b(?:pay(?:ing)? bills?|send money|transfer(?:s|ring)? money|account balances?|QR (?:codes?|payments?)|transaction(?:s)?|deposit funds)\b",main,re.I)),
         "walking_rewards":bool(re.search(r"\b(?:step counter|walking|steps?)\b",main,re.I) and re.search(r"\b(?:rewards?|earn|gift cards?|cash|points?)\b",main,re.I)),
         "editorial_feed":bool(re.search(r"\b(?:news|headlines?|journalism|articles?|editorial)\b",main,re.I) and re.search(r"\b(?:feed|curat\w+|stories|reading|updates?)\b",main,re.I)),
@@ -658,11 +660,11 @@ def exact_listing(rows, ident):
                 and parse_qs(u.query).get("id") == [ident]):
             match = re.search(r"\[([^\]\n]{2,100})\]\(https://play\.google\.com/store/apps/(?:dev\?id=|developer\?id=)", row["_text"])
             if match:
-                return {"app":clean_store_title(row["title"]), "publisher":match.group(1), "source":row["url"], "ads_disclosed":store_badges(row["_text"])["ads_disclosed"], "official_sites":official_sites(row["_text"]), "website_links":store_links(row["_text"],article_key), **store_signals(row["_text"])}
+                return {"app":clean_store_title(row["title"]), "publisher":match.group(1), "source":row["url"], "platform":"Android", "store_id":ident, "store_read_mode":row.get("read_mode","search preview"), "ads_disclosed":store_badges(row["_text"])["ads_disclosed"], "ad_disclosure_mode":row.get("read_mode","search preview") if store_badges(row["_text"])["ads_disclosed"] else None, "official_sites":official_sites(row["_text"]), "website_links":store_links(row["_text"],article_key), **store_signals(row["_text"])}
         if u.netloc == "apps.apple.com" and APP_ID.fullmatch(ident) and u.path.rstrip("/").endswith("/id"+ident):
             match = re.search(r"Developer\s*\n+\s*([^\n]{2,100})",row["_text"])
             if match:
-                return {"app":clean_store_title(row["title"]),"publisher":match.group(1),"source":row["url"],"ads_disclosed":store_badges(row["_text"])["ads_disclosed"], "platform":"iOS", "store_id":ident, "official_sites":official_sites(row["_text"]), "website_links":store_links(row["_text"],article_key), **store_signals(row["_text"])}
+                return {"app":clean_store_title(row["title"]),"publisher":match.group(1),"source":row["url"],"ads_disclosed":store_badges(row["_text"])["ads_disclosed"], "platform":"iOS", "store_id":ident, "store_read_mode":row.get("read_mode","search preview"), "ad_disclosure_mode":row.get("read_mode","search preview") if store_badges(row["_text"])["ads_disclosed"] else None, "official_sites":official_sites(row["_text"]), "website_links":store_links(row["_text"],article_key), **store_signals(row["_text"])}
     for row in rows:
         u=urlsplit(row["url"])
         if u.netloc != "play.google.com" or u.path not in {"/store/apps/developer","/store/apps/dev"}:
@@ -790,7 +792,7 @@ class Desk:
                 exact_url=(out["identity"] or {}).get("source") if is_ios else f"https://play.google.com/store/apps/details?id={ident}&hl=en"
                 if not exact_url:exact_url=f"https://apps.apple.com/us/app/id{ident}"
                 try:
-                    direct_rows=source_rows(client.fetch(exact_url,"Open the exact official store listing. Preserve actual markdown link anchors and URLs for Website, Developer Website, App Support, Privacy Policy and linked developer account. Include exact app name, developer, ad/IAP disclosures and product description, formats and release notes."),article=True)
+                    direct_rows=source_rows(client.fetch(exact_url,"Open the exact official store listing. Preserve actual markdown link anchors and URLs for Website, Developer Website, App Support, Privacy Policy and linked developer account. Include exact app name, developer, ad/IAP disclosures, explicit child-directed target audience or Play Families policy badge and product description, formats and release notes."),article=True)
                     candidate=exact_listing(direct_rows,ident)
                     direct_verified=candidate
                     if candidate and not out["identity"]:out["identity"]=candidate
@@ -809,7 +811,7 @@ class Desk:
             else:
                 out["searches"]+=1
                 try:
-                    identity=source_rows(client.search("Find the exact official Google Play or Apple App Store publisher listing. Include the exact app listing's ad disclosure, app name, developer, description, daily games/content, membership or subscription, video, specific gameplay mechanics or app features, the current What’s new section (release notes, feature additions, performance improvements), and existing ad placements if explicitly documented. Preserve the actual Website, Developer Website, App Support and Privacy Policy link URLs as markdown anchors. Use only public product and company evidence, not individuals.",[f"{ident} app official store",f"site:{'apps.apple.com' if is_ios else 'play.google.com'} {ident} official listing"]))
+                    identity=source_rows(client.search("Find the exact official Google Play or Apple App Store publisher listing. Include the exact app listing's ad disclosure, explicit child-directed audience or Play Families policy badge, app name, developer, description, daily games/content, membership or subscription, video, specific gameplay mechanics or app features, the current What’s new section (release notes, feature additions, performance improvements), and existing ad placements if explicitly documented. Preserve the actual Website, Developer Website, App Support and Privacy Policy link URLs as markdown anchors. Use only public product and company evidence, not individuals.",[f"{ident} app official store",f"site:{'apps.apple.com' if is_ios else 'play.google.com'} {ident} official listing"]))
                 except (RuntimeError,ValueError) as err:
                     if not out["identity"]:raise
                     out["errors"].append(str(err))
@@ -817,9 +819,10 @@ class Desk:
             found=exact_listing(direct_rows+identity,ident)
             if found and out["identity"]:
                 original=out["identity"]
+                if original.get("store_read_mode") not in {"page text","article extract","official metadata"} and found.get("store_read_mode") in {"page text","article extract","official metadata"}:original["store_read_mode"]=found["store_read_mode"]
                 # Exact store-page signals complement, never replace Apple identity.
                 original["iap_disclosed"]=bool(original.get("iap_disclosed") or found.get("iap_disclosed"))
-                original["ads_disclosed"]=bool(original.get("ads_disclosed") or found.get("ads_disclosed"))
+                original.update(merge_ad_disclosure(original,found))
                 original["product_features"]={k:bool(original.get("product_features",{}).get(k) or found.get("product_features",{}).get(k)) for k in set(original.get("product_features",{}))|set(found.get("product_features",{}))}
                 original["official_sites"]=tuple(dict.fromkeys((*original.get("official_sites",()),*found.get("official_sites",()))))
                 original["website_links"]=merge_links(original.get("website_links"),found.get("website_links"))
@@ -833,7 +836,8 @@ class Desk:
                         out["identity"]["website_links"]=merge_links(out["identity"].get("website_links"),store_links(row["_text"],article_key))
                         flags=store_signals(row["_text"])
                         out["identity"]["iap_disclosed"]=bool(out["identity"].get("iap_disclosed") or flags.get("iap_disclosed"))
-                        out["identity"]["ads_disclosed"]=bool(out["identity"].get("ads_disclosed") or re.search(r"contains[\s*_\-]+ads",row["_text"],re.I))
+                        out["identity"].update(merge_ad_disclosure(out["identity"],{"ads_disclosed":store_badges(row["_text"])["ads_disclosed"],"store_read_mode":row.get("read_mode","search preview")}))
+                        out["identity"].setdefault("product_features",{})["child_directed"]=bool(out["identity"].get("product_features",{}).get("child_directed") or flags.get("product_features",{}).get("child_directed"))
             ag_metrics=((out.get("appgoblin") or {}).get("summaries",{}).get("summary",{}).get("metrics",{}))
             ag_mau=ag_metrics.get("Estimated monthly active users")
             ag_installs=ag_metrics.get("Estimated monthly installs")
@@ -857,7 +861,7 @@ class Desk:
                                 body=candidate["_text"]
                                 verified={**out["identity"],**store_signals(body),
                                           "website_links":merge_links(out["identity"].get("website_links"),store_links(body,article_key)),
-                                          "ads_disclosed":bool(re.search(r"contains[\s*_\-]+ads",body,re.I))}
+                                          "ads_disclosed":store_badges(body)["ads_disclosed"],"ad_disclosure_mode":candidate.get("read_mode","article extract") if store_badges(body)["ads_disclosed"] else None,"store_read_mode":candidate.get("read_mode","article extract")}
                                 break
                     if verified:
                         previous=out["identity"] or {}
@@ -868,7 +872,7 @@ class Desk:
                             "placement_evidence":list(dict.fromkeys(previous.get("placement_evidence",[])+verified.get("placement_evidence",[]))),
                             "listing_size":verified.get("listing_size") or previous.get("listing_size"),
                             "product_features":{k:bool(previous.get("product_features",{}).get(k) or verified.get("product_features",{}).get(k)) for k in set(previous.get("product_features",{}))|set(verified.get("product_features",{}))},
-                            "ads_disclosed":bool(previous.get("ads_disclosed") or verified.get("ads_disclosed")),
+                            **merge_ad_disclosure(previous,verified),
                             "iap_disclosed":bool(previous.get("iap_disclosed") or verified.get("iap_disclosed"))}
                 except (RuntimeError,ValueError) as err:
                     out["errors"].append(str(err))

@@ -298,3 +298,27 @@ def historical_supplier_constraint(identity, title, body):
         matches=len(owner_short)>=5 and f" {owner_short} " in f" {text} "
         return {"current_listing_publisher_mentioned":bool(matches)}
     return None
+
+
+def inventory_adjudication(identity, summary, weeks, sdk):
+    """Separate current disclosure from modeled and historical signals.
+
+    An absent badge is unknown. An explicit negative provider ad-support flag
+    is just a conflicting modeled observation, not evidence of a no-ad policy.
+    Give a directly read official positive disclosure precedence; do not use
+    contradictory modeled yield/SDK metrics to choose a monetization lever.
+    A preview or old case cannot override a current provider disagreement.
+    """
+    official=bool(identity.get("website_ads_documented") or
+        (identity.get("ads_disclosed") and (identity.get("ad_disclosure_mode") or identity.get("store_read_mode")) not in {"search preview","search preview only"} and not identity.get("availability_unverified")))
+    metrics=summary.get("metrics") or {}
+    revenue=metrics.get("Estimated monthly ad revenue (USD)")
+    model_positive=(type(revenue) in (int,float) and revenue>0 or any(
+        type(row.get("Weekly Ad Revenue")) in (int,float) and row["Weekly Ad Revenue"]>0 for row in weeks))
+    if summary.get("ad_supported") is not False:
+        return {"direct_official_positive":official,"negative_model":False,"conflict":False,"model_positive":model_positive}
+    return {"direct_official_positive":official,"negative_model":True,
+            "model_positive":model_positive,
+            "conflict":bool(official or identity.get("ads_disclosed") or model_positive or any(sdk.values())),
+            "reason":("Current official ad disclosure conflicts with a negative modeled ad-support flag. Use the official disclosure for eligibility only; exclude inconsistent ad-yield and SDK-derived opportunities from ranking. Actual active formats and serving need confirmation."
+                      if official else "A negative modeled ad-support flag conflicts with other possible ad signals. Without a current direct official ad disclosure, neither those estimates, detected SDKs nor historical campaigns verify live publisher inventory.")}

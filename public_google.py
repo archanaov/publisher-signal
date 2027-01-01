@@ -263,7 +263,7 @@ class GooglePublic:
                 if not x.get("name") or not a.get("name"):continue
                 visible=" ".join(page.visible)
                 # Only visible listing labels, not reviews or script data.
-                from store_disclosure import store_badges
+                from store_disclosure import store_badges, child_audience_disclosed
                 badges=store_badges(visible)
                 site=a.get("url","");h=urlsplit(site)
                 if h.scheme!="https" or not h.hostname:site=""
@@ -274,9 +274,9 @@ class GooglePublic:
                     description=visible_product_description(page,x)
                     if description:facts=self.feature_parser(description)
                 return {"app":x["name"],"publisher":a["name"],"source":url,"platform":"Android","store_id":ident,
-                        "category":x.get("applicationCategory"),**badges,
+                        "category":x.get("applicationCategory"),"store_read_mode":"page text","ad_disclosure_mode":"page text" if badges["ads_disclosed"] else None,**badges,
                         "website_links":[{"url":site,"role":"website"}] if site else [],
-                        "official_sites":[h.hostname] if site else [],"product_features":facts.get("product_features",{}),"placement_evidence":facts.get("placement_evidence",[])}
+                        "official_sites":[h.hostname] if site else [],"product_features":{**facts.get("product_features",{}),"child_directed":bool(facts.get("product_features",{}).get("child_directed") or child_audience_disclosed(visible))},"placement_evidence":facts.get("placement_evidence",[])}
         except (RuntimeError,ValueError,TypeError,KeyError,URLError,TimeoutError,OSError) as e:self.errors.append(str(e)[:160])
         return None
     def resource_urls(self,hub=RESOURCE_HUBS[0]):

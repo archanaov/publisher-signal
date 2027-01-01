@@ -1,6 +1,6 @@
 import re
 from case_actions import action_candidates, PROPOSALS
-from opportunity_reasoning import current_objectives, compare_opportunities, publisher_no_ads_policy
+from opportunity_reasoning import current_objectives, compare_opportunities, publisher_no_ads_policy, inventory_adjudication
 
 MARKETS = ("India", "Brazil", "Indonesia", "Japan", "Mexico", "United States", "Latin America", "South Korea", "Saudi Arabia")
 DEMAND="TapMind brings programmatic demand alongside direct budgets from agencies and brands."
@@ -545,6 +545,18 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
         result=_option("Hold: publisher policy against advertising",100,why,"",no_ads["source"],"qualification",extra=(base,))
         result.update(linkedin_opener="",hold_outreach=True,hold_reason="publisher_policy_no_ads",alternatives=[],selected_usp={"key":"qualify","score":0,"why":why,"line":""},usp_alternatives=[])
         return result
+    # A currently child-directed product is a commercial/compliance gate,
+    # not merely another scoring feature. Even modeled yield and a positive
+    # historical case cannot establish that our supply is approved for these
+    # users. No claim that TapMind fails policy or that all ads are prohibited.
+    if identity.get("product_features",{}).get("child_directed"):
+        ios=(identity.get("platform")=="iOS" or "apps.apple.com" in str(base))
+        policy=("https://developer.apple.com/app-store/review/guidelines/" if ios else
+                "https://support.google.com/googleplay/android-developer/answer/9893335?hl=en")
+        why="The exact store listing identifies a child-directed audience or declares Families-policy participation. An earlier ad experiment, declared ad support or modeled traffic does not prove that a new demand source can serve this audience. Confirm current age eligibility, permitted ad formats, creative controls and supplier approval first."
+        result=_option("Hold: verify child-audience advertising eligibility",100,why,"",base,"qualification",extra=(policy,))
+        result.update(linkedin_opener="",hold_outreach=True,hold_reason="child_audience_eligibility",alternatives=[],selected_usp={"key":"qualify","score":0,"why":why,"line":""},usp_alternatives=[],decision={"evidence_strength":"Exact-store audience safety signal; supplier eligibility unverified","validation":"Confirm applicable store policy and eligible adult-only inventory, or permitted child-directed ad service and required supplier/format approvals, with the publisher and compliance team. Do not use child data or personalized targeting. Preserve protected learning/play sessions. No demand test until approved."})
+        return result
     # Past exclusivity is a commercial eligibility question, never proof of
     # present restrictions. An older publisher in the case is not assumed to
     # have transferred its agreement to the current store operator.
@@ -566,12 +578,34 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
     if market_status=="REMOVED" or (identity.get("availability_unverified") and market_status!="PUBLISHED" and not known_activity) or (
             summary_present and not known_activity and market_status!="PUBLISHED" and not metrics.get("Estimated monthly ad revenue (USD)")):
         removed=market_status=="REMOVED"
-        why=("AppGoblin marks this exact listing removed. Do not pitch historical inventory." if removed else
+        why=("The modeled listing status is removed despite a direct store identity. Verify current availability before outreach; historical inventory does not settle this conflict." if removed and identity.get("store_read_mode") in {"page text","article extract","official metadata"} else
+             "AppGoblin marks this exact listing removed. Do not pitch historical inventory." if removed else
              "Current listing/active-user availability is not established. Historical SDK or cached listing evidence cannot establish present reach.")
         opener=f"Is {app} currently live under this exact listing, or have you moved to another app? I’d be happy to explore ad monetization if it is active."
         result=_option("Hold: verify current app availability",100,why,opener,ag or base,"qualification",extra=(base,))
         result.update(linkedin_opener=opener,alternatives=[],selected_usp={"key":"qualify","score":0,"why":why,"line":""},usp_alternatives=[])
         return result
+    # Resolve source disagreements before comparing numerical hypotheses.
+    # Keep original source data visible to the operator; only the decision
+    # input is filtered. No provider negative flag is represented as fact.
+    adjudication=inventory_adjudication(identity,summaries.get("summary",{}),weeks,sdk)
+    historical_ads=any(row.get("exact_app") and row.get("monetization") and not row.get("context_only") and row.get("read_mode") in {"page text","article extract"} for row in evidence)
+    if adjudication["negative_model"] and not adjudication["direct_official_positive"] and (adjudication["conflict"] or historical_ads):
+        historical_sources=[row.get("source") for row in evidence if row.get("exact_app") and row.get("monetization") and not row.get("context_only") and row.get("read_mode") in {"page text","article extract"}]
+        why=adjudication["reason"]+" Hold the value-based pitch until current ad-supported inventory is independently confirmed."
+        result=_option("Hold: reconcile ad-inventory evidence",100,why,"",base,"qualification",extra=(ag,*historical_sources))
+        result.update(linkedin_opener="",hold_outreach=True,hold_reason="ad_inventory_conflict",alternatives=[],selected_usp={"key":"qualify","score":0,"why":why,"line":""},usp_alternatives=[],decision={"evidence_strength":"Conflicting or stale ad-inventory signals","source_conflicts":[adjudication["reason"]],"validation":"Confirm the exact app currently serves eligible publisher-controlled ads and which format is active. Check mediation and demand compatibility before proposing a trial."})
+        return result
+    if adjudication["negative_model"]:
+        # Positive current store evidence can override the disputed *support*
+        # flag, not rescue estimates from the same conflicting source. Keep
+        # audience/install observations but exclude ad revenue and SDK-derived
+        # diagnoses from ranking and USP selection.
+        metrics={k:v for k,v in metrics.items() if k not in {"Estimated monthly ad revenue (USD)"}}
+        weeks=[{k:v for k,v in row.items() if k!="Weekly Ad Revenue"} for row in weeks]
+        sdk={}
+        summaries={k:v for k,v in summaries.items() if k!="sdk_scan"}
+        report={**report,"summaries":summaries}
     tr=trend_snapshot(weeks)
     paid=identity.get("iap_disclosed",False)
     store_ads=identity["ads_disclosed"]
@@ -1101,6 +1135,9 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
         "test_action":winner.get("objective",{}).get("action") or winner.get("joint_hypothesis",{}).get("action") or usp_options[0].get("line"),
         "current_problem":winner.get("objective",{}).get("problem"),
     }
+    if adjudication["negative_model"] and adjudication["direct_official_positive"]:
+        winner["decision"]["source_conflicts"]=[adjudication["reason"]]
+        winner["why"]+=" Evidence reconciliation: "+adjudication["reason"]
     winner["why"]+=" Suggested validation: "+winner["decision"]["validation"]
     return winner
 

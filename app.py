@@ -100,7 +100,7 @@ with analysis_tab:
             if i.get("website_ads_documented"):
                 st.caption("Publisher product page explicitly describes ads; active mediation remains unverified.")
             if i["ads_disclosed"]:
-                st.caption("Store listing discloses ads. Active mediation, traffic, and placements are unverified.")
+                st.caption("Store preview indicates ads; a current direct disclosure is not verified." if i.get("ad_disclosure_mode") in {"search preview","search preview only"} else "Store listing discloses ads. Active mediation, traffic, and placements are unverified.")
         else:
             st.warning("Could not verify the publisher from an exact store listing.")
             if r.get("appgoblin_only"):
@@ -119,7 +119,11 @@ with analysis_tab:
         if (r.get("recommendation") or {}).get("hold_outreach"):
             rec=r["recommendation"]
             st.warning(rec["angle"]+" — "+rec["why"])
-            st.link_button("Official notice",rec["source"])
+            decision=rec.get("decision") or {}
+            if decision.get("validation"):st.write("**Before outreach:** "+decision["validation"])
+            for j,source in enumerate(rec.get("sources") or [rec.get("source")],1):
+                if isinstance(source,str) and source.startswith("https://"):
+                    st.link_button(f"Evidence for this hold {j}",source)
         elif r.get("pitch"):
             rec=r["recommendation"]
             st.subheader("Best opportunity: "+rec["angle"])

@@ -39,3 +39,55 @@ def iap_in_primary(text):
     # The app's own description can explicitly disclose IAP, including
     # the Apple metadata fallback, but never borrow a review or related app.
     return _positive(IAP,before_unrelated(text))
+
+
+def child_audience_disclosed(text):
+    """Conservative exact-listing audience evidence. Everyone/4+ content
+    rating, navigation's Kids tab, generic family suitability and isolated
+    review text do not establish a child-directed product. Explicit child
+    usage/design or a scoped Play Families-policy badge warrants a hold
+    until eligible audience and supplier compliance are confirmed.
+    """
+    body=str(text or "")
+    own=before_unrelated(body)
+    about=re.search(r"\b"+ABOUT+r"\b",own,re.I)
+    if about:own=own[about.end():]
+    # Titles and actual description may refer to adult tools for a child;
+    # distinguish an end-user educational/game experience from mere mention.
+    child=r"(?:toddlers?|preschoolers?|young children|small children|children|kids)"
+    direction=(r"\b(?:designed|created|made|built|intended|developed)\s+(?:specifically |especially )?(?:for |to help )"+child+r"\b|"
+               r"\b(?:learn(?:ing)?|educational|flashcards?|puzzles?|games?|stories|play)\b[^.!?\n]{0,36}\bfor\s+"+child+r"\b|"
+               r"\b(?:for|ages?)\s+(?:kids|children)\s+(?:aged?\s+|ages?\s+)?(?:[0-9]|under|from)\b|"
+               r"\b(?:your child|toddlers|young children|preschoolers)\b[^.!?\n]{0,45}\b(?:taps?|plays?|learns?|explores?|practices?|listens?|can learn|can play)\b")
+    for sentence in re.split(r"(?<=[.!?])\s+|[\n\r]+",own):
+        if not re.search(direction,sentence,re.I):continue
+        if re.search(r"\b(?:not|never|no longer)\s+(?:designed|intended|made|for)|\b(?:another|other|similar) (?:app|game)|\b(?:parental control|monitor your child|monitor child|track your child)\b",sentence,re.I):continue
+        return True
+    # The explicit affirmative badge can occur in Data safety, beyond the
+    # description. It must be in the primary listing's own safety section,
+    # not a review, sibling app, advertising claim, or footer.
+    safety=re.search(r"\bData safety\b",body,re.I)
+    earlier=re.search(r"\b(?:Ratings and reviews|User reviews|Similar apps|Similar games|More by|About the developer)\b",body,re.I)
+    if safety and (not earlier or safety.start()<earlier.start()):
+        section=re.split(r"\b(?:Ratings and reviews|User reviews|Similar apps|Similar games|More by|About the developer|App support|What[’']s new)\b",body[safety.end():],maxsplit=1,flags=re.I)[0][:5000]
+        if _positive(r"committed to follow the Play Families Policy",section):return True
+    # Official Apple badge, not the unrestricted age/content rating.
+    if _positive(r"Made for Kids",header(body)):return True
+    return False
+
+
+def merge_ad_disclosure(existing, incoming):
+    """Track the source of the positive badge, not just identity quality.
+
+    A freshly read identity does not turn a search-preview-only ad badge into
+    a fresh official disclosure. Absence remains unknown, neither positive
+    nor an explicit negative. Preserve the strongest actual positive source.
+    """
+    strength={"search preview":1,"search preview only":1,"article extract":2,"official metadata":3,"page text":3}
+    candidates=[]
+    for item in (existing,incoming):
+        if item.get("ads_disclosed"):
+            mode=item.get("ad_disclosure_mode") or item.get("store_read_mode")
+            candidates.append((strength.get(mode,2),mode))
+    if not candidates:return {"ads_disclosed":False,"ad_disclosure_mode":None}
+    return {"ads_disclosed":True,"ad_disclosure_mode":max(candidates,key=lambda pair:pair[0])[1]}
