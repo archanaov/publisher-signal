@@ -821,6 +821,45 @@ def fresh_signal(x,today=None):
         return 0<=(today-day).days<=30
     except (ValueError,TypeError):return False
 
+# A timely corporate article may mention old advertising results or discuss
+# an unrelated market. Require a publisher-led commercial change in the
+# read article, not a mention of advertising adjacent to a new headline.
+_NEWS_AD = re.compile(r"\b(?:ad revenue|ad moneti[sz]ation|programmatic|advertising revenue|ad demand|ad operations|advertising partnership|ad tech|ad yield|ad inventory)\b",re.I)
+_NEWS_CHANGE = re.compile(r"\b(?:announc(?:es|ed|ing)|launch(?:es|ed|ing)|introduc(?:es|ed|ing)|expand(?:s|ed|ing)|integrat(?:es|ed|ing)|adopt(?:s|ed|ing)|implement(?:s|ed|ing)|roll(?:s|ed|ing)? out|partner(?:s|ed|ing)? with|sign(?:s|ed|ing)|report(?:s|ed|ing))\b",re.I)
+_NEWS_GUARD = re.compile(r"\b(?:previously|historically|back in|years ago|in the past|former(?:ly)?|used to|no longer|not (?:launch|announc|expand|implement|integrat|adopt|partner|sign)\w*|did not|has not|will not|never|cancel(?:led|ed)|abandon(?:ed|s)|could|might|may (?:consider|launch|expand|integrate)|hypothetical|rumou?r|forecast\w*|project(?:s|ed|ing|ion|ions)|plans? to|intend\w* to|aim\w* to|expect\w* to|propos\w*|will (?:launch|expand|integrate|adopt|implement|roll out)|next year|next quarter|industry-wide|industry average|other publishers|competitors?)\b",re.I)
+_NEWS_BUYER = re.compile(r"\b(?:user acquisition|paid acquisition|media buy(?:ing|er)|advertiser acquisition|campaign acquisition|install campaigns|ad spend|ROAS|cost per install)\b",re.I)
+
+def commercial_news_fact(body, company, publication_date):
+    """Conservative evidence of a publisher-led current ad business change.
+
+    The announcement is publisher-level, not proof of exact app inventory,
+    realized revenue or current stack. Don't treat background boilerplate,
+    forecasts or an old case recounted in newly dated news as a new lead.
+    """
+    from datetime import date
+    try: year=date.fromisoformat(publication_date).year
+    except (ValueError,TypeError):return ""
+    owner=r"(?<!\w)"+re.escape(company)+r"(?!\w)"
+    # A direct publisher subject avoids treating a quoted partner or another
+    # publisher mentioned in a clause as the owner of the change.
+    actor=re.compile(r"^\s*(?:"+owner+r")\s+(?:(?:has|have|today|now|recently|officially)\s+){0,3}",re.I)
+    for fact in re.split(r"(?<=[.!?])\s+|[;\r\n]+",body):
+        if not 18<=len(fact)<=450:continue
+        m=actor.match(fact)
+        if not m:continue
+        action=_NEWS_CHANGE.match(fact,m.end())
+        if not action or not _NEWS_AD.search(fact[action.end():]):continue
+        if _NEWS_GUARD.search(fact) or _NEWS_BUYER.search(fact):continue
+        if re.search(r"\b(?:appointment|appointed|appoints|promoted|promotes|promotion|new CEO|new CFO|new executive)\b",fact,re.I):continue
+        if re.search(r"\b(?:raised|funding|financing|investment round|acquisition)\b",fact,re.I) and re.search(r"\b(?:aim|plan|hope|intend|expect|will|to support|to invest|to expand|to launch|to improve|to develop)\w*\b",fact,re.I):continue
+        # A stated prior year in the same event sentence is ambiguous. Reject
+        # rather than refresh it indefinitely from new corporate announcements.
+        if any(int(y)<year for y in re.findall(r"\b(?:in|during|since|from|back in)\s+(20\d{2})\b",fact,re.I)):continue
+        # Reporting alone is not a specific event without a reported change.
+        if re.match(r"report",action[0],re.I) and not re.search(r"\b(?:grew|growth|increas(?:e|ed|ing)|declin(?:e|ed|ing)|fell|decreas(?:e|ed|ing)|expanded|new|launch(?:ed)?|changed|restructur(?:e|ed|ing))\b",fact[action.end():],re.I):continue
+        return fact
+    return ""
+
 def check_news(c,net,watch,clock=None):
     """Operator-reviewed official RSS/Atom; require a read same-host article and
     app/publisher + explicit commercial event. A dated appointment is not a
@@ -883,9 +922,9 @@ def check_news(c,net,watch,clock=None):
             events.append(make_card("Official dated monetization appointment",company,company,link,stamp(t),event=day,role=designation,person=name,reason=f"Official announcement dated {day}; verify actual start and current role before contacting.",publication_date=day,effective_month=start[:7],effective_date=start if len(start)==10 else "",effective_uncertain="yes" if uncertain else ""))
         else:
             if re.search(r"\b(?:appointed|appoints|promoted|promotes|joins|joined|appointment of)\b",title,re.I):continue
-            facts=re.split(r"(?<=[.!?])\s+|[\r\n]+",body)
-            if not any(re.search(r"\b"+re.escape(company)+r"\b",fct,re.I) and re.search(r"\b(?:ad revenue|ad monetization|ad monetisation|programmatic|advertising revenue|ad demand|ad operations|advertising partnership|ad tech)\b",fct,re.I) for fct in facts):continue
-            events.append(make_card("Recent official commercial news",company,company,link,stamp(t),event=day,role=role,reason=f"{title[:160]} ({day}). Verify specific scope and current decision-maker; no inferred revenue or relationship.",publication_date=day,programmatic_evidence=link))
+            fact=commercial_news_fact(body,company,day)
+            if not fact:continue
+            events.append(make_card("Recent official commercial news",company,company,link,stamp(t),event=day,role=role,reason=f"{title[:160]} ({day}). Publisher-led advertising change identified in article; verify exact app, current decision-maker and realized monetization.",publication_date=day,programmatic_evidence=link))
         new_seen.add(link)
     append_cards(c,events);put(c,key,sorted(new_seen)[-500:]);c.commit()
     return "failed: no valid article reads" if reads and failures==reads else "failed: partial article coverage" if failures else "checked"

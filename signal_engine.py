@@ -279,6 +279,28 @@ def partner_named_app_case(identity,title,body,ident=""):
     if len(owner.replace(" ",""))<5 or f" {owner} " not in f" {heading} " or f" {owner} " not in f" {content} ":
         return False
     if len(app)<7:return False
+    # A store label may include a leading article omitted in an owner-titled
+    # case. Require its exact inline package link and explicitly named
+    # seller-side intervention, not another game merely listed in the intro.
+    short=app.removeprefix("the ")
+    if short!=app and len(short)>=10 and len(short.split())>=2 and ident and PACKAGE.fullmatch(ident):
+        anchors=re.finditer(r"\[([^\]\n]+)\]\((https://[^)\s]+)\)",body)
+        linked=False
+        for anchor in anchors:
+            if clean(anchor.group(1)) not in {app,short}:continue
+            try:
+                link=urlsplit(anchor.group(2).replace("&amp;","&"))
+                linked=(link.scheme=="https" and link.netloc=="play.google.com" and link.path=="/store/apps/details" and parse_qs(link.query).get("id")==[ident])
+            except ValueError:continue
+            if linked:break
+        scoped=re.compile(r"\b"+re.escape(short)+r"\b")
+        if linked and not re.search(r"\b"+re.escape(short)+r"\s+(?:2|ii|sequel|pro|lite|premium)\b",heading+" "+content):
+            for sentence in re.split(r"(?<=[.!?])\s+|[\r\n]+",body):
+                q=clean(sentence)
+                if (scoped.search(q) and re.search(r"\b(?:integrated|introduced|launched|rolled out|implemented)\b",q)
+                        and re.search(r"\brewarded (?:video )?ads?\b",q)
+                        and not re.search(r"\b(?:plans?|planned|would|could|might|will|not|never|another app|different app)\b",q)):
+                    return True
     # Storefront marketing titles can append a category after a colon. A
     # trusted owner-titled case must explicitly name the branded title and
     # describe the same category in the same sentence. No brand-only match.

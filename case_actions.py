@@ -2,6 +2,11 @@
 import re
 
 PROPOSALS={
+    "Historical opt-in cohort comparison": (
+        "Purchase-safe rewarded demand with randomized holdout",
+        "If those opt-in placements still run, TapMind could test additional brand, agency and programmatic demand at the same reward value and frequency, without affecting purchases or gameplay.",
+        "Randomly assign eligible users before they choose whether to watch. Compare total net revenue per assigned user including IAP, reward completion, purchase conversion, retention and gameplay; keep rewards, eligibility and frequency fixed, exclude ad-free users. Report impression share separately from impression growth.",
+    ),
     "Historical publisher brand-demand efficiency": (
         "Distinct brand demand and commercial yield",
         "If compatible with your current setup, TapMind could test incremental brand, agency and programmatic demand on existing eligible ads while protecting ad-free members and ad operations workload.",
@@ -237,6 +242,27 @@ def action_candidates(case,app):
     # A randomized auction-vs-waterfall experiment on a previously
     # optimized rewarded format supports an incremental-demand test, not
     # an assumption of current mediation or a replication of past uplift.
+    # The denominator is part of the evidence: self-selected viewers
+    # vs non-viewers are not a randomized experiment; a provider's share of
+    # all rewarded impressions is not incremental impression growth.
+    if case.get("partner_case") and not re.search(unrelated,clean_text,re.I):
+        cohort_label=re.sub(r"^the\s+","",re.split(r"[:|–—]|\s+-\s+",app,1)[0].strip(),flags=re.I)
+        cohort_target=r"(?<!\w)"+re.escape(cohort_label)+r"(?!\w)"
+        obs=next((x for i,x in enumerate(parts) if (
+            len(cohort_label)>=5 and re.search(cohort_target," ".join(parts[max(0,i-1):i+1]),re.I)
+            and re.search(r"\b(?:users?|players?) who opted[ -]in\b",x,re.I)
+            and re.search(r"\bretention\b",x,re.I)
+            and re.search(r"\b(?:than|vs\.?|versus|compared (?:with|to))\b.{0,80}\b(?:didn['’]t opt[ -]in|did not opt[ -]in|non[- ]opt[ -]in|non[- ]viewers?|did not watch|non[- ]watchers?)\b",x,re.I)
+            and re.search(r"\b(?:higher|greater|lower|stronger)\b",x,re.I)
+            and not re.search(r"\b(?:might|could|would|if|expect|hope|project|predict)\b",x,re.I))),"")
+        intro=any(re.search(r"\b(?:integrated|introduced|launched|rolled out|implemented)\b.{0,65}\brewarded (?:video )?ads?\b",x,re.I)
+                  and re.search(cohort_target,x,re.I) and not re.search(uncertain,x,re.I) for x in parts)
+        purchase=bool(re.search(r"\b(?:in[- ]app purchases?|IAP|non[- ]purchasers?|purchase conversion)\b",clean_text,re.I))
+        if obs and intro and purchase:
+            why="The prior retention comparison used self-selected ad viewers versus non-viewers, so selection bias prevents attributing the difference to ads or a demand source."
+            if re.search(r"\b(?:accounted for|represented|made up|comprised)\s+\d+\s*%\s+of (?:all |total )?rewarded (?:video |ad )?impressions\b",clean_text,re.I):
+                why+=" The reported impression percentage is provider share, not incremental growth."
+            add("Historical opt-in cohort comparison",f"I read how {app} previously assessed opt-in rewarded ads alongside purchases and retention.",why,11)
     if p:=passage(r"\b(?:tested|trialed|trialled|piloted|experimented with)\b[^.!?]{0,130}\bbidding\b[^.!?]{0,100}\brewarded (?:video|ads?)\b",
                   r"\b(?:randomly (?:split|assigned|allocated)|randomi[sz]ed|random assignment)\b",
                   r"\b(?:control group|control arm)\b(?:(?!\b(?:not|never|instead|without|no)\b)[^.!?]){0,120}\bwaterfall\b",
