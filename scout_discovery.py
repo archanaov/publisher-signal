@@ -138,7 +138,9 @@ def check(c,net,watch,clock,feed,core):
         if (not re.fullmatch(r"[a-f0-9]{64}",digest) or not isinstance(record,dict)
                 or type(record.get("at")) not in (int,float) or not 0<record["at"]<=clock
                 or not isinstance(record.get("ids"),list) or len(record["ids"])>LINK_LIMIT
-                or any(not isinstance(i,str) or not re.fullmatch(r"(?:[0-9]{5,15}|[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)",i) for i in record["ids"])):
+                or any(not isinstance(i,str) or not re.fullmatch(r"(?:[0-9]{5,15}|[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)",i) for i in record["ids"])
+                or not isinstance(record.get("waiting_ios",[]),list) or len(record.get("waiting_ios",[]))>LINK_LIMIT
+                or any(not isinstance(i,str) or not re.fullmatch(r"[0-9]{5,15}",i) for i in record.get("waiting_ios",[]))):
             raise ValueError("Invalid discovery progress")
     state[key]=clock;feed.put(c,"aux_attempts",state);c.commit()
     raw=net.get(url)
@@ -167,14 +169,24 @@ def check(c,net,watch,clock,feed,core):
     progress={k:v for k,v in progress.items() if k in present}
     # Oldest attempted first: a single broken article must not starve all
     # other articles on each future daily scan.
+    # Unknown iOS ad support is not a negative finding. Keep only the exact
+    # store ID until the operator or another verified lane establishes recent
+    # ad evidence. No extra reads of waiting-only articles while it is absent.
+    def ios_ready(ident):
+        known=feed.apps(c).get(ident,{})
+        return bool(known.get("ad_evidence") and core.recent(known.get("ad_evidence_at","")))
     stop=False
     for link,(headline,day,digest) in sorted(candidates.items(),key=lambda x:progress.get(x[1][2],{}).get("at",0)):
         if stop or reads>=3 or store_reads>=3:
+            result["deferred"].append(link);continue
+        waiting=progress.get(digest,{}).get("waiting_ios",[])
+        if waiting and not any(ios_ready(ident) for ident in waiting):
             result["deferred"].append(link);continue
         reads+=1
         prior=progress.setdefault(digest,{"at":clock,"ids":[]})
         prior["at"]=clock
         checked=set(prior["ids"])
+        waiting_ios=set()
         try:
             body=Body();body.feed(net.get(link))
             if body.restricted:raise ValueError("Article restrictions")
@@ -193,10 +205,10 @@ def check(c,net,watch,clock,feed,core):
             known=feed.apps(c).get(ident,{})
             if feed.prospect_hold(c,known.get("company",""),ident,known.get("domain","")):
                 checked.add(ident);continue
-            if ident.isdigit() and not core.recent(known.get("ad_evidence_at","")):
-                # Unknown iOS ad support remains unqualified, so do not
-                # consume a lookup solely to reconfirm its public name.
-                checked.add(ident);continue
+            if ident.isdigit() and not ios_ready(ident):
+                # Do not permanently mark the article or this exact ID seen:
+                # it may later get independent registered advertising proof.
+                waiting_ios.add(ident);continue
             if store_reads>=3:
                 result["deferred"].append(link);break
             store_reads+=1
@@ -220,6 +232,12 @@ def check(c,net,watch,clock,feed,core):
             seen.add(link);progress.pop(digest,None)
         else:
             prior["ids"]=sorted(checked)
+            # Only skip the article entirely if its remaining exact links
+            # are all waiting for ad evidence (not unfinished store checks).
+            if set(identities)-checked==waiting_ios and waiting_ios:
+                prior["waiting_ios"]=sorted(waiting_ios)
+                if link not in result["deferred"]:result["deferred"].append(link)
+            else:prior.pop("waiting_ios",None)
     histories[key]=progress
     # Re-read aux state in case the shared network ledger updated it.
     state=feed.get(c,"aux_attempts",{});state[PROGRESS]=histories

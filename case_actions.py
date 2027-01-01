@@ -2,6 +2,11 @@
 import re
 
 PROPOSALS={
+    "Historical app-specific banner brand demand": (
+        "Incremental brand demand on existing banners",
+        "If those banners are still eligible, TapMind could test additional brand, agency and programmatic demand without increasing ad frequency or changing the layout.",
+        "Confirm the present banner format and compatible demand path; hold placement, ad frequency, eligibility and floor policy fixed. Compare incremental net banner revenue per assigned active user, net yield per eligible request, fill, render rate, latency, retention and purchases; preserve offline gameplay and any ad-free entitlement. Historic eCPM and ARPDAU are distinct measures.",
+    ),
     "Historical offerwall diversification": (
         "Supported ad demand separate from offerwalls",
         "If you also have eligible existing ad placements separate from those offerwalls, TapMind could compare additional brand, agency and programmatic demand without changing rewards or ad frequency.",
@@ -366,6 +371,47 @@ def publisher_title_collision(case,identity):
     # If either target could be the app/brand (including longer variant), retain
     # ordinary exact-app adjudication. Only internally consistent mismatch gates.
     return all(normalize(app) not in x and x not in normalize(app) for x in targets) and len(set(targets))==1
+
+def footnote_banner_scope(case,identity):
+    """Only numbered, matching outcome and dataset footnotes scope the result.
+    Distinguish the named platform/title from related portfolio products.
+    Missing, conflicting or non-matching notes remain context, not proof.
+    """
+    if not case.get("partner_case") or case.get("read_mode") not in {"page text","article extract"}:return None
+    normal=lambda x:re.sub(r"[^a-z0-9]","",str(x).casefold())
+    owner=re.sub(r"(?i)[, .]+(?:pte|inc|limited|ltd|llc|corp|gmbh|jsc)\.?$","",str(identity.get("publisher",""))).strip()
+    if len(normal(owner))<5 or normal(owner) not in normal(case.get("title","")):return None
+    app=re.split(r"\s+[-–—|]\s+|[:™®]",str(identity.get("app","")),maxsplit=1)[0]
+    target=normal(app)
+    if len(target)<6:return None
+    source=str(identity.get("source",""))
+    platform="android" if "play.google.com/store/apps/details" in source else ("ios" if "apps.apple.com/" in source or "itunes.apple.com/" in source else "")
+    if not platform:return None
+    body=re.split(r"(?im)^\s*#{0,6}\s*(?:Related resources|Related case studies|Related stories)\s*$",str(case.get("_text","")),maxsplit=1)[0]
+    # Resolve superscript/markdown/plain notes but never infer an unmarked claim.
+    body=body.translate(str.maketrans("¹²³⁴⁵⁶⁷⁸⁹","123456789"))
+    marker=r"(?:\^\{(\d{1,2})\}|\[(\d{1,2})\]|\((\d{1,2})\)|(?<=\S)(\d{1,2}))"
+    notes={}
+    for line in body.splitlines():
+        m=re.match(r"^\s*(?:\^\{(\d{1,2})\}|\[(\d{1,2})\]|\((\d{1,2})\)|(\d{1,2})[.)]?)[ :]*([^,]{3,100})\s+(?:internal|publisher|first.party) data,\s*([^,\n]{3,100}?)\s+(Android|iOS),\s*([^\n]*\b20\d{2}\b[^\n]*)$",line,re.I)
+        if m and normal(m[5])==normal(owner):
+            notes.setdefault(next(x for x in m.groups()[:4] if x),set()).add((normal(m[6]),m[7].casefold()))
+    if not notes:return None
+    refs={}
+    for m in re.finditer(r"\bbanner\s+(ARPDAU|eCPM)\s*"+marker,body,re.I):
+        # The body needs a completed seller intervention and positive measured outcome.
+        if not re.search(r"\d+\s*%[^;.!?]{0,90}\b(?:increase|lift|growth|improvement)\b|\b(?:increase|lift|growth|improvement)\b[^;.!?]{0,90}\d+\s*%",body[max(0,m.start()-100):m.start()],re.I):continue
+        refs.setdefault(m[1].casefold(),set()).add(next(x for x in m.groups()[1:] if x))
+    if not refs:return "hold"
+    # All referenced dataset notes must match. An incomplete outcome is held.
+    ids=set().union(*refs.values())
+    named=set().union(*(notes.get(i,set()) for i in ids))
+    if named and (any(n!=(target,platform) for n in named) or any(i not in notes for i in ids)):return "hold"
+    if set(refs)!={"arpdau","ecpm"} or named!={(target,platform)}:return "hold"
+    if not re.search(r"\b(?:implemented|integrated|adopted|rolled out)\b[^.!?]{0,100}\b(?:SDK|bidding|auction)\b",body,re.I):return "hold"
+    if not re.search(r"\b(?:brand (?:demand|spend)|advertiser diversification)\b",body,re.I):return "hold"
+    return "Historical app-specific banner brand demand"
+
 
 def portfolio_metric_scope(case, identity, *, allow_preview=False):
     """A target named in a buyer-side or introductory passage cannot inherit

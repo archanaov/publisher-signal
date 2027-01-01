@@ -1,5 +1,5 @@
 import re
-from case_actions import offerwall_headline, action_candidates, PROPOSALS, publisher_screen_rule_case, publisher_title_collision, portfolio_metric_scope, portfolio_metric_proposal
+from case_actions import offerwall_headline, action_candidates, PROPOSALS, publisher_screen_rule_case, publisher_title_collision, portfolio_metric_scope, portfolio_metric_proposal, footnote_banner_scope
 from store_review_reasoning import review_opportunities
 from opportunity_reasoning import current_objectives, compare_opportunities, publisher_no_ads_policy, inventory_adjudication
 
@@ -632,6 +632,16 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
     features=identity.get("product_features",{})
     options=[]
     for case in evidence:
+        scoped_banner=footnote_banner_scope(case,identity)
+        if scoped_banner:
+            if ad and not case.get("context_only") and scoped_banner in PROPOSALS:
+                hook=f"I read about {app}'s earlier work on growing banner yield through brand demand."
+                why="The case's numbered dataset notes identify the exact app and platform for banner ARPDAU and eCPM outcomes; the historical outcome is not evidence of today's stack. Compare incremental net yield, not historic percentages or CPM alone."
+                opt=_option(scoped_banner,97,why,hook+" "+PROPOSALS[scoped_banner][1]+" Open to a quick 15-minute call?",case["source"],extra=(base,))
+                opt["case_hook"]=hook
+                opt["case_exact_app"]=True
+                options.append(opt)
+            continue
         metric_scope=portfolio_metric_scope(case,identity)
         if metric_scope:
             if ad and not case.get("context_only") and (portfolio:=portfolio_metric_proposal(case,identity)):

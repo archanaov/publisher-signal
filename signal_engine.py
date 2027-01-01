@@ -7,7 +7,7 @@ from datetime import date
 from email.utils import parsedate_to_datetime
 import threading
 from pitch import ranked_suggest, clean, implemented_format_evidence
-from case_actions import action_candidates, publisher_title_collision, portfolio_metric_scope
+from case_actions import action_candidates, publisher_title_collision, portfolio_metric_scope, footnote_banner_scope
 from opportunity_reasoning import historical_supplier_constraint
 from appgoblin import signals
 from store_disclosure import store_badges, merge_ad_disclosure
@@ -1102,6 +1102,17 @@ class Desk:
                             if len(out["evidence"])>=8:
                                 break
                             continue
+                    footnote_scope=footnote_banner_scope(dict(title=row["title"],source=row["url"],
+                        partner_case=bool(key and host_matches(urlsplit(key).hostname,PARTNER_HOSTS)),read_mode=row["read_mode"],_text=row["_text"]),out["identity"] or {}) if verified else None
+                    if footnote_scope:
+                        exact=footnote_scope!="hold"
+                        out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],
+                            "kind":"Historical app-specific banner outcome (dataset note)" if exact else "Historical banner case: dataset note does not match exact app/platform",
+                            "scope":(out["identity"] or {}).get("app",name) if exact else name,
+                            "exact_app":exact,"monetization":exact,"acquisition":False,"context_only":not exact,
+                            "partner_case":True,"footnote_banner_scope":footnote_scope,"read_mode":row["read_mode"],"_text":row["_text"]})
+                        if len(out["evidence"])>=8:break
+                        continue
                     metric_scope=portfolio_metric_scope(dict(title=row["title"],source=row["url"],
                         partner_case=bool(key and host_matches(urlsplit(key).hostname,PARTNER_HOSTS)),read_mode=row["read_mode"],_text=row["_text"]),out["identity"] or {},allow_preview=not verified)
                     if metric_scope:
@@ -1428,7 +1439,7 @@ class Desk:
                         out["searches"]+=1
                         response=client.fetch_articles(article_urls,
                           f"Read the exact publisher article for {app}. Preserve the actual previously implemented rewarded ad format, the player's opt-in choice and feedback, and exact named app. Do not infer current ads, financial results or current mediation." if design_focus else
-                          f"Read the actual source for listed publisher {name} and exact target app {app} (base title {brand}); distinguish similarly named sequels and other portfolio titles. Extract the specific sentence naming the target app and its operating performance in a business review, or ad monetization evidence. For a LiveOps case, preserve exact player-paying-status segmentation, offer strategy, events, and the app name; do not treat IAP results as ad yield. For first-party historical ad design, preserve the precise implemented ad format, explicit opt-in design and player feedback even if no numeric ad outcomes are disclosed. Include the issuer's heading and period. Read recent verified product or ad-format announcements, or the relevant section of an earnings release or PDF. Extract title, reporting period/date, correct issuer, named publisher/app, and the exact commercial evidence (advertising revenue direction, premium or open programmatic volume, demand, ad formats, or historical case-study outcome). Preserve the actual sentence documenting an executed ad format or integration (including specific native MREC, banner floor-price tests, native video, outstream, interstitial or rewarded formats, offerwalls distinct from rewarded video, bidder-pool expansion, bidding and waterfall, or ad-free benefits) and nearby audience UX, performance/retention or revenue context, even if a numeric outcome is unavailable. Preserve the main-text sentences and any actual inline official app-store links in those sentences, not navigation or search snippets. Distinguish explicit portfolio-level strategy from app-specific evidence and proposed future formats. If an interim report explicitly describes the exact game’s sustained long-term operations, preserve that sentence and reporting period; never confuse a sequel with the original. For official lifecycle notices preserve the exact target app heading and complete sentence specifying end-of-service effective date. Do not infer current app performance.")
+                          f"Read the actual source for listed publisher {name} and exact target app {app} (base title {brand}); distinguish similarly named sequels and other portfolio titles. Extract the specific sentence naming the target app and its operating performance in a business review, or ad monetization evidence. For a LiveOps case, preserve exact player-paying-status segmentation, offer strategy, events, and the app name; do not treat IAP results as ad yield. For first-party historical ad design, preserve the precise implemented ad format, explicit opt-in design and player feedback even if no numeric ad outcomes are disclosed. Include the issuer's heading and period. Read recent verified product or ad-format announcements, or the relevant section of an earnings release or PDF. Extract title, reporting period/date, correct issuer, named publisher/app, and the exact commercial evidence (advertising revenue direction, premium or open programmatic volume, demand, ad formats, or historical case-study outcome). Preserve the actual sentence documenting an executed ad format or integration (including specific native MREC, banner floor-price tests, native video, outstream, interstitial or rewarded formats, offerwalls distinct from rewarded video, bidder-pool expansion, bidding and waterfall, or ad-free benefits) and nearby audience UX, performance/retention or revenue context, even if a numeric outcome is unavailable. Preserve metric labels, reference numbers and the corresponding dataset footnotes (exact title, platform, reporting period) as printed. Preserve the main-text sentences and any actual inline official app-store links in those sentences, not navigation or search snippets. Distinguish explicit portfolio-level strategy from app-specific evidence and proposed future formats. If an interim report explicitly describes the exact game’s sustained long-term operations, preserve that sentence and reporting period; never confuse a sequel with the original. For official lifecycle notices preserve the exact target app heading and complete sentence specifying end-of-service effective date. Do not infer current app performance.")
                         allowed={article_key(url) for url in article_urls}
                         seen=set()
                         for row in source_rows(response,article=True):

@@ -112,6 +112,39 @@ class Resume(unittest.TestCase):
         result=self.run_check(n)
         self.assertEqual(result["failed"],[A]);self.assertFalse(f.cards(self.c))
         self.assertNotIn(A,f.get(self.c,self.key,[]))
+    def test_waiting_ios_is_resumed_only_after_verified_ad_inventory(self):
+        ident="1234567890";store_url="https://apps.apple.com/us/app/example-ios/id"+ident
+        lookup="https://itunes.apple.com/lookup?id="+ident
+        body=article(1).replace("</main>",f'<p>Example iOS launched.</p><a href="{store_url}">Download</a></main>')
+        n=Net({RSS:rss(A,B),A:body,B:article(3),request_store(1):listing(1),request_store(3):listing(3),
+               lookup:json.dumps({"results":[{"trackId":int(ident),"trackViewUrl":store_url,"artistName":"Example iOS Publisher","trackName":"Example iOS"}]})})
+        # Actual Scout daily runner with synthetic, exact source responses.
+        def daily(day):
+            r=f.daily(self.c,clock=self.now+day*f.DAY,net=n)
+            return r["aux"]["app discovery "+RSS]
+        n.values["https://publisher1.example.org/app-ads.txt"]="network.example.org, test, DIRECT"
+        n.values["https://publisher3.example.org/app-ads.txt"]="network.example.org, test3, DIRECT"
+        n.values["https://ios.example.org/app-ads.txt"]="network.example.org, ios, DIRECT"
+        first=daily(0)
+        self.assertIn(A,first["deferred"]);self.assertNotIn(A,f.get(self.c,self.key,[]))
+        self.assertEqual({x["bundle"] for x in f.cards(self.c)},{bundle(1),bundle(3)})
+        self.assertNotIn(lookup,n.calls)
+        second=daily(1)
+        self.assertIn(A,second["deferred"]);self.assertEqual(n.calls.count(A),1)
+        # A reviewed store-to-domain record alone isn't ad evidence.
+        row={"app":"Example iOS","company":"Example iOS Publisher","store":store_url,"website":"https://ios.example.org","domain":"ios.example.org","ad_evidence":"","ad_evidence_at":""}
+        apps=f.apps(self.c);apps[ident]=row;f.put(self.c,"apps",apps);self.c.commit()
+        third=daily(2)
+        self.assertIn(A,third["deferred"]);self.assertEqual(n.calls.count(A),1)
+        row.update(ad_evidence="https://ios.example.org/app-ads.txt",ad_evidence_at=core.now()[:10])
+        f.put(self.c,"apps",apps);self.c.commit()
+        fourth=daily(3)
+        self.assertIn(A,f.get(self.c,self.key,[]));self.assertNotIn(A,fourth["deferred"])
+        self.assertEqual(n.calls.count(lookup),1);self.assertEqual(n.calls.count(request_store(1)),1)
+        cards=[x for x in f.cards(self.c) if x["bundle"]==ident]
+        self.assertEqual(len(cards),1);self.assertEqual(cards[0]["programmatic_evidence"],row["ad_evidence"])
+        self.assertTrue(f.actionable(cards[0]))
+
     def test_disabled_watch_does_not_starve_approved_daily_runner(self):
         off={"url":HOST+"/off","approved":False}
         upcoming={"url":HOST+"/later","approved":True}
