@@ -314,7 +314,8 @@ def inventory_adjudication(identity, summary, weeks, sdk):
     contradictory modeled yield/SDK metrics to choose a monetization lever.
     A preview or old case cannot override a current provider disagreement.
     """
-    official=bool(identity.get("website_ads_documented") or
+    from revenue_model import plan_for_identity
+    official=bool(plan_for_identity(identity) or identity.get("website_ads_documented") or
         (identity.get("ads_disclosed") and (identity.get("ad_disclosure_mode") or identity.get("store_read_mode")) not in {"search preview","search preview only"} and not identity.get("availability_unverified")))
     metrics=summary.get("metrics") or {}
     revenue=metrics.get("Estimated monthly ad revenue (USD)")

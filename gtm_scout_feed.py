@@ -47,6 +47,51 @@ def publisher_ad_role(title):
     return bool(AD_ROLE_RE.search(str(title or "")) and not BUYER_ROLE_RE.search(str(title or "")))
 
 JOB_OPENINGS={"Current relevant opening (first seen)","New relevant opening (first seen)"}
+GREENHOUSE_JOB_HOSTS={"boards.greenhouse.io","job-boards.greenhouse.io","job-boards.eu.greenhouse.io","boards.eu.greenhouse.io"}
+LEVER_JOB_HOSTS={"global":"jobs.lever.co","eu":"jobs.eu.lever.co"}
+LEVER_API_HOSTS={"global":"api.lever.co","eu":"api.eu.lever.co"}
+LEVER_PAGE_SIZE=100
+LEVER_MAX_PAGES=3
+
+def valid_job_id(provider,ident):
+    if not isinstance(ident,str):return False
+    pattern=r"[1-9][0-9]*" if provider=="greenhouse" else r"[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}"
+    return provider in {"greenhouse","lever"} and bool(re.fullmatch(pattern,ident))
+
+def exact_job_url(provider,region,token,ident,url):
+    if not valid_job_id(provider,ident):return False
+    try:u=urlsplit(public_url(url))
+    except (TypeError,ValueError):return False
+    if provider=="greenhouse":
+        return u.hostname in GREENHOUSE_JOB_HOSTS and bool(re.fullmatch(r"/"+re.escape(token)+r"/jobs/"+re.escape(ident)+r"/?",u.path))
+    return u.hostname==LEVER_JOB_HOSTS.get(region) and bool(re.fullmatch(r"/"+re.escape(token)+r"/"+re.escape(ident)+r"/?",u.path))
+
+def read_lever_board(net,token,region):
+    """Read only published postings via the documented public GET list.
+    https://github.com/lever/postings-api#get-a-list-of-job-postings
+    There is no documented publication/update date for these records.
+    A final short page is required before comparing a bounded snapshot."""
+    h=LEVER_API_HOSTS[region]
+    if isinstance(net,core.Net):net.approved_hosts.add(h)
+    rows=[];seen=set()
+    for page in range(LEVER_MAX_PAGES):
+        url=f"https://{h}/v0/postings/{token}?mode=json&skip={page*LEVER_PAGE_SIZE}&limit={LEVER_PAGE_SIZE}"
+        data=json.loads(net.get(url))
+        if not isinstance(data,list) or len(data)>LEVER_PAGE_SIZE:raise ValueError("Invalid published Lever listing")
+        for j in data:
+            if (not isinstance(j,dict) or not valid_job_id("lever",j.get("id")) or not isinstance(j.get("text"),str)
+                    or not j["text"] or not isinstance(j.get("hostedUrl"),str)):
+                raise ValueError("Incomplete Lever listing row; baseline retained")
+            ident=j["id"]
+            if ident in seen:raise ValueError("Duplicate paginated job ID; baseline retained")
+            seen.add(ident)
+            # Only exact hosted posting URLs; no application page, no
+            # applicant data, no descriptions persisted or required.
+            if not exact_job_url("lever",region,token,ident,j["hostedUrl"]):raise ValueError("Lever posting scope mismatch; baseline retained")
+            rows.append({"id":ident,"title":j["text"],"absolute_url":j["hostedUrl"],"updated_at":""})
+        if len(data)<LEVER_PAGE_SIZE:return rows
+    raise ValueError("Lever board exceeds three complete pages; baseline retained")
+
 
 def stamp(t=None):return datetime.fromtimestamp(time.time() if t is None else t,timezone.utc).isoformat(timespec="seconds")
 def valid_domain(d):
@@ -425,7 +470,7 @@ def actionable(card):
     if kind in {"Observed chart rise","Verified recent release","Recent verified release"}:
         return bool(card.get("bundle") and card.get("programmatic_evidence"))
     if kind in JOB_OPENINGS:
-        return bool(card.get("ownership_source") and publisher_ad_role(card.get("role","")))
+        return bool(card.get("ownership_source") and publisher_ad_role(card.get("role","")) and card.get("job_timing")!="undated baseline")
     if kind=="Official dated monetization appointment":
         return bool(card.get("person") and card.get("publication_date") and ROLE_RE.search(card.get("role","")))
     if kind=="Verified app discovery":
@@ -514,13 +559,13 @@ def check_jobs(c,net,board,clock=None):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,75}",token) or not board.get("approved") or not board.get("company"):raise ValueError("Reviewed company board required")
     company_url=public_url(board["company_url"])
     company=publisher_key(board["company"]);company_host=urlsplit(company_url).hostname
+    if not company or len(company)>250:raise ValueError("Reviewed publisher identity required")
     key="jobs:"+token;attempts=get(c,"aux_attempts",{})
     if t-attempts.get(key,0)<DAY:return "not due"
     attempts[key]=t;put(c,"aux_attempts",attempts);c.commit()
     careers=net.get(company_url)
-    allowed_hosts={"boards.greenhouse.io","job-boards.greenhouse.io","job-boards.eu.greenhouse.io","boards.eu.greenhouse.io"}
     class BoardLink(HTMLParser):
-        def __init__(self):super().__init__();self.found=False;self.skip=0;self.restricted=False
+        def __init__(self):super().__init__();self.found=set();self.skip=0;self.restricted=False
         def handle_starttag(self,tag,attrs):
             a=dict(attrs)
             if tag=="meta" and a.get("name","").lower() in {"robots","tapmindscout"} and re.search(r"\b(?:noai|noarchive)\b",a.get("content",""),re.I):self.restricted=True
@@ -528,43 +573,53 @@ def check_jobs(c,net,board,clock=None):
             if tag!="a" or self.skip:return
             try:h=urlsplit(public_url(a.get("href","")))
             except (TypeError,ValueError):return
-            if h.hostname in allowed_hosts and re.fullmatch(r"/"+re.escape(token)+r"(?:/.*)?",h.path):self.found=True
+            if not re.fullmatch(r"/"+re.escape(token)+r"(?:/.*)?",h.path):return
+            if h.hostname in GREENHOUSE_JOB_HOSTS:self.found.add(("greenhouse","global"))
+            for region,host in LEVER_JOB_HOSTS.items():
+                if h.hostname==host:self.found.add(("lever",region))
         def handle_endtag(self,tag):
             if tag in {"script","style","noscript"}:self.skip=max(0,self.skip-1)
     parser=BoardLink();parser.feed(careers)
-    if not parser.found or parser.restricted:raise ValueError("Company page did not corroborate this permitted board link")
-    u="https://boards-api.greenhouse.io/v1/boards/"+token+"/jobs"
-    data=json.loads(net.get(u))
-    if not isinstance(data.get("jobs"),list):raise ValueError("Incomplete job listing")
-    total=(data.get("meta") or {}).get("total")
-    if total is not None and (type(total) is not int or total!=len(data["jobs"])):
-        raise ValueError("Paginated or incomplete board; previous baseline retained")
-    if any(not isinstance(j,dict) or type(j.get("id")) is not int or j["id"]<1 or not isinstance(j.get("title"),str) or not j.get("title") or not isinstance(j.get("absolute_url"),str) or not isinstance(j.get("updated_at"),str) for j in data["jobs"]):
-        raise ValueError("Incomplete job entry; previous baseline retained")
-    if len({j["id"] for j in data["jobs"]})!=len(data["jobs"]):
-        raise ValueError("Duplicate job IDs; previous baseline retained")
+    if len(parser.found)!=1 or parser.restricted:raise ValueError("Company page did not corroborate this permitted board link unambiguously")
+    provider,region=next(iter(parser.found))
+    if provider=="lever":
+        jobs=read_lever_board(net,token,region)
+    else:
+        u="https://boards-api.greenhouse.io/v1/boards/"+token+"/jobs"
+        data=json.loads(net.get(u))
+        if not isinstance(data,dict) or not isinstance(data.get("jobs"),list):raise ValueError("Incomplete job listing")
+        jobs=data["jobs"]
+        total=(data.get("meta") or {}).get("total")
+        if total is not None and (type(total) is not int or total!=len(jobs)):
+            raise ValueError("Paginated or incomplete board; previous baseline retained")
+        if any(not isinstance(j,dict) or type(j.get("id")) is not int or j["id"]<1 or not isinstance(j.get("title"),str) or not j.get("title") or not isinstance(j.get("absolute_url"),str) or not isinstance(j.get("updated_at"),str) for j in jobs):
+            raise ValueError("Incomplete job entry; previous baseline retained")
+        if len({j["id"] for j in jobs})!=len(jobs):
+            raise ValueError("Duplicate job IDs; previous baseline retained")
     current={}
-    for j in data["jobs"]:
+    for j in jobs:
         if not publisher_ad_role(j["title"]):continue
-        url=public_url(j["absolute_url"])
-        path=urlsplit(url).path
-        if not re.fullmatch(r"/"+re.escape(token)+r"/jobs/"+str(j["id"])+r"/?",path) or urlsplit(url).hostname not in allowed_hosts:
+        ident=str(j["id"]);url=public_url(j["absolute_url"])
+        if not exact_job_url(provider,region,token,ident,url):
             raise ValueError("Relevant opening is not an exact public board link; baseline retained")
-        try:updated=datetime.fromisoformat(j["updated_at"].replace("Z","+00:00")).date().isoformat()
-        except (ValueError,TypeError):raise ValueError("Invalid posting update timestamp; baseline retained")
-        if updated>stamp(t)[:10] and updated>core.now()[:10]:raise ValueError("Future posting update timestamp; baseline retained")
-        current[str(j["id"])]=dict(title=j["title"][:250],source=url,updated=updated)
+        updated=""
+        if provider=="greenhouse":
+            try:updated=datetime.fromisoformat(j["updated_at"].replace("Z","+00:00")).date().isoformat()
+            except (ValueError,TypeError):raise ValueError("Invalid posting update timestamp; baseline retained")
+            if updated>stamp(t)[:10] and updated>core.now()[:10]:raise ValueError("Future posting update timestamp; baseline retained")
+        current[ident]=dict(title=j["title"][:250],source=url,updated=updated)
     if len(current)>3000:raise ValueError("Relevant job count exceeds bounded snapshot")
     prior=get(c,key,{})
     # Legacy or reassigned token: no previous owner-verified comparison.
-    same=prior.get("version")==2 and prior.get("company")==company and prior.get("company_host")==company_host
+    same=(prior.get("version")==2 and prior.get("company")==company and prior.get("company_host")==company_host
+          and prior.get("provider","greenhouse")==provider and prior.get("region","global")==region)
     old=prior["rows"] if same else {}
     prior_missing=prior["missing"] if same else {}
     # A new identifier observed in a later board read can still be an old
     # listing. Use the actual update timestamp as freshness, not as its
     # publication date, and do not claim the position was just created.
     new=[(i,x,"New relevant opening (first seen)" if same else "Current relevant opening (first seen)") for i,x in current.items()
-         if i not in old and core.recent(x["updated"])]
+         if i not in old and (provider=="lever" or core.recent(x["updated"]))]
     next_missing={}
     checked_at=stamp(t)
     changed_cards=cards(c)
@@ -572,7 +627,7 @@ def check_jobs(c,net,board,clock=None):
         if publisher_key(x.get("company"))!=company or x.get("kind") not in JOB_OPENINGS:continue
         if urlsplit(x.get("ownership_source","")).hostname!=company_host:continue
         i=x.get("event","")
-        if not re.fullmatch(r"/"+re.escape(token)+r"/jobs/"+re.escape(i)+r"/?",urlsplit(x.get("source","")).path):continue
+        if not exact_job_url(provider,region,token,i,x.get("source","")):continue
         x["board_checked_at"]=checked_at
         if i in current:
             x.pop("closed_observed",None)
@@ -583,10 +638,13 @@ def check_jobs(c,net,board,clock=None):
     with c:
         put(c,"cards",changed_cards)
         append_cards(c,[make_card(kind,board["company"],board["company"],x["source"],checked_at,event=i,role=x["title"],
-                                  source_updated_at=x["updated"],board_checked_at=checked_at,
-                                  reason="Official recruiting evidence; open role, not an employee or confirmed monetization change.",
+                                  source_updated_at=x["updated"],board_checked_at=checked_at,board_provider=provider,
+                                  job_timing="undated baseline" if provider=="lever" and not same else "newly observed" if provider=="lever" else "",
+                                  reason=("Current listed role; publication date unavailable. Establish a comparable baseline before treating this as a new signal."
+                                          if provider=="lever" and not same else "Newly observed on a later comparable public-board read; publication date unknown. Open role, not a hire."
+                                          if provider=="lever" else "Official recruiting evidence; open role, not an employee or confirmed monetization change."),
                                   ownership_source=company_url) for i,x,kind in new])
-        put(c,key,{"version":2,"company":company,"company_host":company_host,"rows":current,"missing":next_missing})
+        put(c,key,{"version":2,"company":company,"company_host":company_host,"provider":provider,"region":region,"rows":current,"missing":next_missing})
         # Legacy local snapshots wrote this separate, unsupported key.
         c.execute("delete from scout_state where k=?",(key+":missing",))
     return "compared" if same else "baseline"
@@ -797,11 +855,19 @@ def daily(c,clock=None,net=None,max_checks=8):
         if not remaining():break
         try:out["aux"]["chart "+country]=check_chart(c,n,country,t)
         except Exception as e:out["aux"]["chart "+country]="failed: "+str(e)[:150]
-    for b in boards:
-        if not remaining():break
-        if not b.get("approved"):continue
-        try:out["aux"]["jobs "+b["company"]]=check_jobs(c,n,b,t)
-        except Exception as e:out["aux"]["jobs "+b["company"]]="failed: "+str(e)[:150]
+    checked_boards=get(c,"aux_attempts",{})
+    due_boards=sorted((b for b in boards if b.get("approved") and t-checked_boards.get("jobs:"+b["token"],0)>=DAY),
+                      key=lambda b:checked_boards.get("jobs:"+b["token"],0))
+    board_deferred=[]
+    for b in due_boards:
+        # Two hosts' robots + careers page + up to three Lever pages.
+        # Do not consume a due timestamp for a scan we cannot start.
+        if not remaining() or getattr(n,"run_count",0)>core.RUN_CAP-6:
+            board_deferred.append(b["company"]);continue
+        label="jobs "+b["company"]+" ("+b["token"]+")"
+        try:out["aux"][label]=check_jobs(c,n,b,t)
+        except Exception as e:out["aux"][label]="failed: "+str(e)[:150]
+    if board_deferred:out["aux"]["hiring rotation"]={"checked":[],"failed":[],"deferred":board_deferred}
     for w in news:
         if not remaining():break
         if not w.get("approved"):continue

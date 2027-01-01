@@ -28,6 +28,8 @@ def identity(app, store_signals, article_key):
     from store_disclosure import _positive, before_unrelated
     ads=_positive(r'(?:contains ads|ad.supported|supported by ads|watch an ad to)',before_unrelated(body))
     rules=store_signals(body+'\nWhat’s new\n'+notes)
+    from revenue_model import paid_ad_plan
+    rules['paid_ad_plan']=paid_ad_plan(body,app['trackName'],app['trackViewUrl'],'official metadata')
     site=article_key(app.get('sellerUrl') or '')
     if not site and app.get('sellerUrl','').startswith('http://'):
         site=article_key('https://'+app['sellerUrl'][7:])

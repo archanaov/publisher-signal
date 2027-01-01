@@ -609,13 +609,15 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
         sdk={}
         summaries={k:v for k,v in summaries.items() if k!="sdk_scan"}
         report={**report,"summaries":summaries}
+    from revenue_model import plan_for_identity, incompatible, subscription_guard, PLAN_TEST
+    plan=plan_for_identity(identity)
     tr=trend_snapshot(weeks)
     paid=identity.get("iap_disclosed",False)
     store_ads=identity["ads_disclosed"]
     modeled_ads=metrics.get("Estimated monthly ad revenue (USD)",0)>0 or any(
         isinstance(w.get("Weekly Ad Revenue"),(int,float)) and w["Weekly Ad Revenue"]>0 for w in weeks)
     provider_ads=summaries.get("summary",{}).get("ad_supported") is True
-    ad=store_ads or modeled_ads or provider_ads or identity.get("website_ads_documented",False)
+    ad=bool(plan or store_ads or modeled_ads or provider_ads or identity.get("website_ads_documented",False))
     sdk_names=[str(n) for names in sdk.values() for n in names]
     finance=bool(identity.get("product_features",{}).get("financial_transactions") or re.search(r"\b(?:investment|investing|stock market|finance|trading|stock simulator|budgeting)\b",
         identity.get("app","")+" "+(identity.get("category") or summaries.get("summary",{}).get("category") or ""),re.I))
@@ -636,6 +638,9 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
             continue
         if ad:
             for objective in current_objectives(case,identity):
+                if plan and objective["family"]=="purchase":
+                    objective={**objective,"action":"test demand from brands and programmatic partners on eligible paid ad-supported inventory",
+                               "metric":"net ad yield, total revenue per subscriber, cancellation and plan conversion"}
                 angle="Current publisher objective: "+objective["problem"]
                 message=(f"I read that {app} is focusing on {objective['problem']}. "
                          f"TapMind could {objective['action']} {product_ad_guard(identity)}. "
@@ -1097,6 +1102,16 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
                 f"The dated source describes a publisher development: {label}. Scope is {'the app' if case.get('exact_app') else 'the publisher'}; current inventory remains unverified.",
                 f"I saw {case['scope']} {label}. If that's still a priority, I'd love to compare how TapMind's additional direct and programmatic demand could improve yield on eligible in-app placements without increasing ad frequency. Open to a 15-minute call?",
                 case["source"],extra=(base,)))
+    if ad and plan:
+        # A free-versus-paying-user assumption is not justified by actual
+        # paid ad tiers. Compare the remaining evidence-backed levers instead.
+        options=[o for o in options if not incompatible(o) and o["angle"]!="Ad-led revenue efficiency"]
+        opt=_option("Paid ad-supported plan yield",93,
+            plan["scope"]+" Improve demand competition rather than increasing ad load. Preserve subscription benefits, rights and playback; do not assume any free-tier volume.",
+            f"I noticed {app} offers paid ad-supported and ad-free plan choices. TapMind could test brand, agency and programmatic demand on eligible ad-supported inventory while preserving playback and paid entitlements. Open to a quick 15-minute call?",
+            plan["source"],extra=(base,))
+        opt["plan_constraint"]=True
+        options.append(opt)
     ranked=sorted(options,key=lambda o:(o["score"],bool(o.get("case_exact_app")),o.get("case_result_year",0),o.get("strategic_priority",0),o.get("review_recency","")),reverse=True)
     distinct=[]
     for item in ranked:
@@ -1118,7 +1133,11 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
             winner["modeled_trend"]=tr
     if identity.get("website_ad_source") or identity.get("website_feature_source") or identity.get("ad_free_premium_source"):
         winner["sources"]=list(dict.fromkeys(x for x in [*winner.get("sources",[]),identity.get("website_ad_source"),identity.get("website_feature_source"),identity.get("ad_free_premium_source")] if x))
-    if winner.get("objective"):
+    if winner.get("plan_constraint"):
+        usp_options=[{"key":"Subscription-safe incremental demand","score":100,
+            "why":"The documented paid ad-supported tier calls for a controlled yield comparison, not a free-user or new-ad-load pitch.",
+            "line":"TapMind could add brand, agency and programmatic demand on eligible ad-supported inventory while preserving paid entitlements."}]
+    elif winner.get("objective"):
         objective=winner["objective"]
         usp_options=[{"key":objective["family"],"score":100,"why":"Matches the publisher’s dated stated objective rather than a generic demand pitch.","line":"TapMind could "+objective["action"]+"."}]
     elif winner.get("review_hypothesis"):
@@ -1130,7 +1149,7 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
         usp_options=rank_usps(identity,report,winner,recipient_focus)
     winner["selected_usp"]=usp_options[0]
     winner["usp_alternatives"]=usp_options[1:]
-    winner["linkedin_opener"]=winner["opener"] if winner.get("objective") or winner.get("joint_hypothesis") or winner.get("review_hypothesis") else smart_linkedin(winner,app,identity,usp_options[0])
+    winner["linkedin_opener"]=winner["opener"] if winner.get("objective") or winner.get("joint_hypothesis") or winner.get("review_hypothesis") or winner.get("plan_constraint") else smart_linkedin(winner,app,identity,usp_options[0])
     if winner["angle"] in PROPOSALS:
         winner["opener"]=winner["linkedin_opener"]
     elif (winner.get("case_hook") or winner["angle"] in {route[1] for route in product_routes}) and usp_options[0].get("line"):
@@ -1148,11 +1167,14 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
         first,sep,last=winner["opener"].rpartition(". ")
         if sep and last.endswith("?"):
             winner["opener"]=f"{first}. {focus} {last}"
+    if ad and plan and not winner.get("plan_constraint") and winner["level"]!="qualification":
+        winner["opener"]=subscription_guard(winner["opener"])
+        winner["linkedin_opener"]=subscription_guard(winner["linkedin_opener"])
     winner["alternatives"]=[{"angle":o["angle"],"why":o["why"],"source":o["source"],"score":o["score"]} for o in distinct[1:]]
     # Explain the decision internally, rather than expose modeled data in outreach.
     winner["decision"]={
         "selected_angle":winner["angle"],
-        "evidence_strength":("Current exact-store ad feedback; test hypothesis, not diagnosed defect" if winner.get("review_hypothesis") else
+        "evidence_strength":("Current exact-store subscription choices; eligible inventory unverified" if winner.get("plan_constraint") else "Current exact-store ad feedback; test hypothesis, not diagnosed defect" if winner.get("review_hypothesis") else
             "Converging modeled and independent store evidence; hypothesis only" if winner.get("joint_hypothesis") else
             "Current dated exact-app objective" if winner.get("objective") else
             "Previously read historical evidence; current read unavailable" if winner.get("cached_historical_case") else
@@ -1167,6 +1189,11 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
         "test_action":winner.get("objective",{}).get("action") or winner.get("joint_hypothesis",{}).get("action") or winner.get("review_hypothesis",{}).get("action") or usp_options[0].get("line"),
         "current_problem":winner.get("objective",{}).get("problem"),
     }
+    if ad and plan:
+        winner["decision"]["revenue_model"]=plan["scope"]
+        winner["decision"]["validation"]=PLAN_TEST if winner.get("plan_constraint") else winner["decision"]["validation"].split(" Run the comparison",1)[0]+" Protect ad-free entitlements; track total revenue per subscriber, cancellation and plan conversion at unchanged ad load."
+        winner["sources"]=list(dict.fromkeys([*winner["sources"],plan["source"]]))
+        winner["why"]+=" Paid ad-supported plan eligibility is explicit; no assumption of free-tier traffic."
     if adjudication["negative_model"] and adjudication["direct_official_positive"]:
         winner["decision"]["source_conflicts"]=[adjudication["reason"]]
         winner["why"]+=" Evidence reconciliation: "+adjudication["reason"]

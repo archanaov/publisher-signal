@@ -98,19 +98,26 @@ def validate_state(k,d):
         if len(d)>1500 or any(not isinstance(x,dict) or not all(y in x for y in ("kind","company","source","observed")) for x in d):raise ValueError("Invalid card list")
         for x in d:feed.public_url(x["source"])
     if re.fullmatch(r"jobs:[A-Za-z0-9_-]{1,75}",k) and d.get("version")==2:
-        if (set(d)!={"version","company","company_host","rows","missing"}
+        required={"version","company","company_host","rows","missing"}
+        provider=d.get("provider","greenhouse");region=d.get("region","global")
+        if (set(d) not in (required,required|{"provider","region"})
+                or (provider,region) not in {("greenhouse","global"),("lever","global"),("lever","eu")}
                 or not isinstance(d["company"],str) or not 0<len(d["company"])<=250 or not feed.valid_domain(d["company_host"])
                 or not isinstance(d["rows"],dict) or len(d["rows"])>3000
                 or not isinstance(d["missing"],dict) or len(d["missing"])>1500):
             raise ValueError("Invalid hiring snapshot")
+        token=k.split(":",1)[1]
         for ident,row in d["rows"].items():
-            if not re.fullmatch(r"[1-9][0-9]*",ident) or not isinstance(row,dict) or set(row)!={"title","source","updated"} or not feed.publisher_ad_role(row["title"]):
+            if not feed.valid_job_id(provider,ident) or not isinstance(row,dict) or set(row)!={"title","source","updated"} or not feed.publisher_ad_role(row["title"]):
                 raise ValueError("Invalid hiring row")
-            feed.public_url(row["source"])
-            try:datetime.fromisoformat(row["updated"])
-            except (TypeError,ValueError):raise ValueError("Invalid hiring update date")
+            if not feed.exact_job_url(provider,region,token,ident,row["source"]):raise ValueError("Invalid hiring source")
+            if provider=="lever":
+                if row["updated"]!="":raise ValueError("Undated Lever record must not be assigned a posting date")
+            else:
+                try:datetime.fromisoformat(row["updated"])
+                except (TypeError,ValueError):raise ValueError("Invalid hiring update date")
         for ident,count in d["missing"].items():
-            if not re.fullmatch(r"[1-9][0-9]*",ident) or type(count) is not int or count not in (1,2):raise ValueError("Invalid hiring closure counter")
+            if not feed.valid_job_id(provider,ident) or type(count) is not int or count not in (1,2):raise ValueError("Invalid hiring closure counter")
     if k.startswith("feed:"):
         if not isinstance(d.get("rows"),dict) or len(d["rows"])>feed.MAX_ROWS:raise ValueError("Invalid seller snapshot")
         for field,maximum in (("rows",feed.MAX_ROWS),("pending",feed.MAX_ROWS),("absent",feed.MAX_ABSENT_HISTORY),("pending_joins",1000)):
@@ -257,6 +264,8 @@ def lead_view(x):
     elif "opening" in kind:
         signal=f"Recruiting for {role}; no hire identified."
         if x.get("source_updated_at"):signal+=" Posting updated "+x["source_updated_at"][:10]+" (not a hiring start date)."
+        elif x.get("job_timing")=="newly observed":signal+=" Newly seen in a later verified board read; publication date unknown."
+        elif x.get("job_timing")=="undated baseline":signal+=" Current undated baseline; not a new hiring signal."
         pitch="Ask the existing monetization team whether they are expanding demand partnerships or improving fill and eCPMs."
         priority="Hiring · Find contact"
     elif kind in {"New exact app-domain authorization","New publisher-domain authorization"}:
@@ -735,7 +744,7 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
                 st.success("Saved privately. External scans require the same configuration in the authoritative runner.");st.rerun()
             except ValueError:st.warning("Invalid reviewed discovery configuration.")
     with st.expander("Approved official hiring and newsroom feeds"):
-        jobs=st.text_area("Company-linked Greenhouse boards JSON",json.dumps(feed.get(c,"job_watches",[]),indent=2),key="scout_jobs_cfg",help='Each row: company, company_url (official careers page linking this board), token, approved')
+        jobs=st.text_area("Company-linked hiring boards JSON",json.dumps(feed.get(c,"job_watches",[]),indent=2),key="scout_jobs_cfg",help='Each row: company, company_url (official careers page linking the board), token, approved. Greenhouse or Lever (global/EU) is recognized from the actual link; undated initial Lever openings are baseline clues, not new hires.')
         news=st.text_area("Official publisher RSS JSON",json.dumps(feed.get(c,"news_watches",[]),indent=2),key="scout_news_cfg",help="Each row: company, url (reviewed official RSS), approved")
         countries=st.text_input("Apple charts (up to three country codes)",",".join(feed.get(c,"chart_countries",["in"])),key="scout_chart_cfg")
         r=st.checkbox("Official endpoints and source use reviewed",key="scout_aux_review")

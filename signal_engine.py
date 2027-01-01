@@ -654,6 +654,7 @@ def sponsorship_offer(body):
     return None
 
 def exact_listing(rows, ident):
+    from revenue_model import paid_ad_plan
     from store_disclosure import store_badges
     for row in rows:
         u = urlsplit(row["url"])
@@ -661,11 +662,11 @@ def exact_listing(rows, ident):
                 and parse_qs(u.query).get("id") == [ident]):
             match = re.search(r"\[([^\]\n]{2,100})\]\(https://play\.google\.com/store/apps/(?:dev\?id=|developer\?id=)", row["_text"])
             if match:
-                return {"app":clean_store_title(row["title"]), "publisher":match.group(1), "source":row["url"], "platform":"Android", "store_id":ident, "store_read_mode":row.get("read_mode","search preview"), "ads_disclosed":store_badges(row["_text"])["ads_disclosed"], "ad_disclosure_mode":row.get("read_mode","search preview") if store_badges(row["_text"])["ads_disclosed"] else None, "official_sites":official_sites(row["_text"]), "website_links":store_links(row["_text"],article_key), "review_ad_evidence":review_evidence(row["_text"],match.group(1),row["url"]) if row.get("read_mode") in {"page text","article extract"} else [], **store_signals(row["_text"])}
+                return {"app":clean_store_title(row["title"]), "publisher":match.group(1), "source":row["url"], "platform":"Android", "store_id":ident, "store_read_mode":row.get("read_mode","search preview"), "ads_disclosed":store_badges(row["_text"])["ads_disclosed"], "ad_disclosure_mode":row.get("read_mode","search preview") if store_badges(row["_text"])["ads_disclosed"] else None, "official_sites":official_sites(row["_text"]), "website_links":store_links(row["_text"],article_key), "paid_ad_plan":paid_ad_plan(row["_text"],clean_store_title(row["title"]),row["url"],row.get("read_mode")), "review_ad_evidence":review_evidence(row["_text"],match.group(1),row["url"]) if row.get("read_mode") in {"page text","article extract"} else [], **store_signals(row["_text"])}
         if u.netloc == "apps.apple.com" and APP_ID.fullmatch(ident) and u.path.rstrip("/").endswith("/id"+ident):
             match = re.search(r"Developer\s*\n+\s*([^\n]{2,100})",row["_text"])
             if match:
-                return {"app":clean_store_title(row["title"]),"publisher":match.group(1),"source":row["url"],"ads_disclosed":store_badges(row["_text"])["ads_disclosed"], "platform":"iOS", "store_id":ident, "store_read_mode":row.get("read_mode","search preview"), "ad_disclosure_mode":row.get("read_mode","search preview") if store_badges(row["_text"])["ads_disclosed"] else None, "official_sites":official_sites(row["_text"]), "website_links":store_links(row["_text"],article_key), **store_signals(row["_text"])}
+                return {"app":clean_store_title(row["title"]),"publisher":match.group(1),"source":row["url"],"ads_disclosed":store_badges(row["_text"])["ads_disclosed"], "platform":"iOS", "store_id":ident, "store_read_mode":row.get("read_mode","search preview"), "ad_disclosure_mode":row.get("read_mode","search preview") if store_badges(row["_text"])["ads_disclosed"] else None, "official_sites":official_sites(row["_text"]), "website_links":store_links(row["_text"],article_key), "paid_ad_plan":paid_ad_plan(row["_text"],clean_store_title(row["title"]),row["url"],row.get("read_mode")), **store_signals(row["_text"])}
     for row in rows:
         u=urlsplit(row["url"])
         if u.netloc != "play.google.com" or u.path not in {"/store/apps/developer","/store/apps/dev"}:
@@ -828,6 +829,7 @@ class Desk:
                 original["official_sites"]=tuple(dict.fromkeys((*original.get("official_sites",()),*found.get("official_sites",()))))
                 original["website_links"]=merge_links(original.get("website_links"),found.get("website_links"))
                 original["placement_evidence"]=list(dict.fromkeys(original.get("placement_evidence",[])+found.get("placement_evidence",[])))
+                original["paid_ad_plan"]=found.get("paid_ad_plan") or original.get("paid_ad_plan")
                 original["review_ad_evidence"]=merge_review_evidence(original.get("review_ad_evidence"),found.get("review_ad_evidence"))
             elif found:out["identity"]=found
             if out["identity"]:
@@ -837,6 +839,9 @@ class Desk:
                     if exact:
                         out["identity"]["website_links"]=merge_links(out["identity"].get("website_links"),store_links(row["_text"],article_key))
                         flags=store_signals(row["_text"])
+                        from revenue_model import paid_ad_plan
+                        plan=paid_ad_plan(row["_text"],out["identity"]["app"],row["url"],row.get("read_mode"))
+                        if plan:out["identity"]["paid_ad_plan"]=plan
                         out["identity"]["iap_disclosed"]=bool(out["identity"].get("iap_disclosed") or flags.get("iap_disclosed"))
                         out["identity"].update(merge_ad_disclosure(out["identity"],{"ads_disclosed":store_badges(row["_text"])["ads_disclosed"],"store_read_mode":row.get("read_mode","search preview")}))
                         out["identity"].setdefault("product_features",{})["child_directed"]=bool(out["identity"].get("product_features",{}).get("child_directed") or flags.get("product_features",{}).get("child_directed"))
@@ -863,7 +868,9 @@ class Desk:
                             u=urlsplit(candidate["url"])
                             if (u.netloc=="play.google.com" and u.path=="/store/apps/details" and parse_qs(u.query).get("id")==[ident]) or (is_ios and u.netloc=="apps.apple.com" and u.path.rstrip("/").endswith("/id"+ident)):
                                 body=candidate["_text"]
+                                from revenue_model import paid_ad_plan
                                 verified={**out["identity"],**store_signals(body),
+                                          "paid_ad_plan":paid_ad_plan(body,out["identity"]["app"],candidate["url"],candidate.get("read_mode")) or out["identity"].get("paid_ad_plan"),
                                           "website_links":merge_links(out["identity"].get("website_links"),store_links(body,article_key)),
                                           "review_ad_evidence":review_evidence(body,out["identity"]["publisher"],candidate["url"]) if not is_ios and candidate.get("read_mode") in {"page text","article extract"} else [],
                                           "ads_disclosed":store_badges(body)["ads_disclosed"],"ad_disclosure_mode":candidate.get("read_mode","article extract") if store_badges(body)["ads_disclosed"] else None,"store_read_mode":candidate.get("read_mode","article extract")}
@@ -876,6 +883,7 @@ class Desk:
                             "website_links":merge_links(previous.get("website_links"),verified.get("website_links")),
                             "placement_evidence":list(dict.fromkeys(previous.get("placement_evidence",[])+verified.get("placement_evidence",[]))),
                             "review_ad_evidence":merge_review_evidence(previous.get("review_ad_evidence"),verified.get("review_ad_evidence")),
+                            "paid_ad_plan":verified.get("paid_ad_plan") or previous.get("paid_ad_plan"),
                             "listing_size":verified.get("listing_size") or previous.get("listing_size"),
                             "product_features":{k:bool(previous.get("product_features",{}).get(k) or verified.get("product_features",{}).get(k)) for k in set(previous.get("product_features",{}))|set(verified.get("product_features",{}))},
                             **merge_ad_disclosure(previous,verified),

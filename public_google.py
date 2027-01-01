@@ -265,6 +265,7 @@ class GooglePublic:
                 # Only visible listing labels, not reviews or script data.
                 from store_disclosure import store_badges, child_audience_disclosed
                 from store_review_reasoning import review_evidence
+                from revenue_model import paid_ad_plan
                 badges=store_badges(visible)
                 site=a.get("url","");h=urlsplit(site)
                 if h.scheme!="https" or not h.hostname:site=""
@@ -278,7 +279,8 @@ class GooglePublic:
                         "category":x.get("applicationCategory"),"store_read_mode":"page text","ad_disclosure_mode":"page text" if badges["ads_disclosed"] else None,**badges,
                         "website_links":[{"url":site,"role":"website"}] if site else [],
                         "official_sites":[h.hostname] if site else [],"product_features":{**facts.get("product_features",{}),"child_directed":bool(facts.get("product_features",{}).get("child_directed") or child_audience_disclosed(visible))},"placement_evidence":facts.get("placement_evidence",[]),
-                        "review_ad_evidence":review_evidence(visible,a["name"],url)}
+                        "review_ad_evidence":review_evidence(visible,a["name"],url),
+                        "paid_ad_plan":paid_ad_plan(visible_product_description(page,x),x["name"],url,"page text")}
         except (RuntimeError,ValueError,TypeError,KeyError,URLError,TimeoutError,OSError) as e:self.errors.append(str(e)[:160])
         return None
     def resource_urls(self,hub=RESOURCE_HUBS[0]):
