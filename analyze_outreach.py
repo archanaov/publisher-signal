@@ -23,7 +23,9 @@ def _specific_subject(rec, app, qualified):
         return "Advertising setup at "+app
     if rec.get("case_exact_app"):
         angle=rec.get("angle","").casefold()
-        if "concentration" in angle or "diversification" in angle:
+        if "quality-controlled" in angle:
+            label="Ad yield and creative quality"
+        elif "concentration" in angle or "diversification" in angle:
             label="Ad demand diversification"
         elif ("reward" in angle or angle=="historical optional feature unlock") and not ("banner" in angle or "native" in angle):
             label="Rewarded ad yield"

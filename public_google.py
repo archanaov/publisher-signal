@@ -25,6 +25,7 @@ class Page(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.visible=[];self.structured=[];self.ld=None;self.skip=0;self.title=[];self.in_title=False
         self.main=[];self.inside=0;self.meta={}
+        self.main_anchors=[];self.main_anchor=None
     def handle_starttag(self,tag,attrs):
         a=dict(attrs)
         if tag=="script" and a.get("type")=="application/ld+json":self.ld=[]
@@ -32,6 +33,7 @@ class Page(HTMLParser):
         if self.skip:return
         if tag=="title":self.in_title=True
         if tag in ("main","article"):self.inside+=1
+        if tag=="a" and self.inside:self.main_anchor=(a.get("href") or "",len(self.main))
         if tag=="meta" and a.get("content"):self.meta[a.get("property") or a.get("name") or a.get("itemprop")]=a["content"]
         if tag in ("br","p","div","h1","h2","h3","li","section"):
             self.visible.append("\n")
@@ -43,10 +45,20 @@ class Page(HTMLParser):
             self.ld=None
         if tag in ("script","style","noscript","svg"):self.skip=max(0,self.skip-1);return
         if tag=="title":self.in_title=False
+        if tag=="a" and self.main_anchor:
+            href,start=self.main_anchor
+            self.main_anchors.append((href,start,len(self.main)));self.main_anchor=None
         if tag in ("main","article"):self.inside=max(0,self.inside-1)
         if not self.skip and tag in ("p","div","h1","h2","h3","li","section"):
             self.visible.append("\n")
             if self.inside:self.main.append("\n")
+    def main_with_links(self):
+        # Only anchors actually read inside main/article, never site menus.
+        parts=list(self.main)
+        for href,start,end in reversed(self.main_anchors):
+            if href.startswith("https://") and start<end:
+                parts[start:end]=["["+" ".join(parts[start:end]).strip()+"]("+href+")"]
+        return " ".join(parts)
     def restrictions(self):
         return any(re.search(r"\b(?:noai|noarchive)\b", str(v), re.I) for k,v in self.meta.items() if k and k.lower() in {"robots","googlebot","publishersignal"})
     def handle_data(self,data):
@@ -112,6 +124,71 @@ def visible_product_description(page,structured):
         if isinstance(meta,str) and len(meta.strip())>=30:
             doc=Page();doc.feed(meta[:18000]);return " ".join(doc.visible)
     return ""
+
+def linked_app_outcome(identity, text):
+    """An official case's inline store link anchors the exact measured app.
+
+    A short brand or publisher-name mismatch is not proof of ownership
+    continuity; this verifies only the historical measured app. The anchor
+    must occur inside its own measured outcome sentence, not a related link,
+    a portfolio list, or an unexecuted goal. Caller restricts to reviewed
+    partner pages and actual reads. Reject different product-ID links to
+    avoid assigning a mixed case's strategy to the wrong app.
+    """
+    expected=str(identity.get("store_id") or "")
+    name=norm(identity.get("app", "")); short=alias(identity.get("app", ""))
+    if not expected or len(short)<3:return False
+    # No data from recommendations/navigation sections.
+    text=re.split(r"(?im)^\s*#{0,6}\s*(?:Related resources|Related (?:case studies|stories)|More (?:success|customer) stories)\s*$",str(text or ""),maxsplit=1)[0]
+    pat=r"\[([^\]\n]+)\]\((https://[^\s)]+)\)"
+    links=[]
+    for m in re.finditer(pat,text):
+        try:
+            p=urlsplit(m.group(2).replace("&amp;","&"))
+            if p.username or p.password or p.port not in (None,443):continue
+            if p.hostname=="play.google.com" and p.path=="/store/apps/details":
+                ids=parse_qs(p.query).get("id",[])
+                if len(ids)!=1:continue
+                exact=not expected.isdigit() and expected==ids[0]
+            elif p.hostname in {"apps.apple.com","itunes.apple.com"} and "/app/" in p.path:
+                aid=re.search(r"/id([0-9]{5,15})/?$",p.path)
+                if not aid:continue
+                exact=expected.isdigit() and expected==aid.group(1)
+            else:continue
+        except (TypeError,ValueError):continue
+        links.append((m,exact))
+    if not links or any(not exact for _,exact in links):return False
+    for m,exact in links:
+        if norm(m.group(1)) not in {name,short}:continue
+        # Do not split on dots in the store URL. Only the local sentence
+        # immediately surrounding the inline anchor is admissible evidence.
+        left=re.split(r"[.!?]\s+|[\n\r]+",text[:m.start()])[-1]
+        right=re.split(r"[.!?]\s+|[\n\r]+",text[m.end():],maxsplit=1)[0]
+        sentence=(left+" "+m.group(1)+" "+right).strip()
+        if len(sentence)>430 or not re.search(r"\b(?:app|application|title|game|flagship)\b",sentence,re.I):continue
+        if re.search(r"\b(?:plans?|would|could|might|will|expects?|aims?|not|never|another app|different app|unrelated|for example|similar apps)\b",sentence,re.I):continue
+        if (re.search(r"\b(?:ad (?:revenue|earnings|yield)|daily earnings|eCPMs?|CPMs?|ARPDAU|fill rates?)\b",sentence,re.I)
+                and re.search(r"\b(?:grew|increas\w+|improv\w+|boost\w*|doubl\w+|lift\w*|higher|drove|achiev\w+)\b",sentence,re.I)
+                and re.search(r"\b\d+(?:[.,]\d+)?\s*(?:%|percent|x)\b|\d+(?:[.,]\d+)?\s*%",sentence,re.I)):
+            return True
+    return False
+
+def linked_case_lead(identity,title,body):
+    """Short brand + distinctive publisher root locates a case for reading.
+    Never proves app identity. Read must contain exact inline store binding.
+    """
+    if linked_app_outcome(identity,body):return True
+    brand=alias(identity.get("app", "")); owner=alias(identity.get("publisher", ""))
+    stem=owner.split()[0] if owner else ""
+    if len(brand)<4 or len(stem)<6 or stem in {"mobile","digital","global","gaming","studio","games","media","software","technology","interactive","entertainment"}:return False
+    if not (key_match(stem,title) and key_match(stem,body)):return False
+    for sentence in re.split(r"(?<=[.!?])\s+|[\n\r]+",str(body or "")):
+        if (short_lead_match(brand,sentence) and re.search(r"\b(?:app|game|title)\b",sentence,re.I)
+                and re.search(r"\b(?:ad revenue|daily earnings|eCPMs?|ARPDAU|fill rate|ad yield)\b",sentence,re.I)
+                and re.search(r"\b(?:grew|increas\w+|lift\w*|drove|improv\w+)\b",sentence,re.I)
+                and not re.search(r"\b(?:will|would|could|not|never|plans?)\b",sentence,re.I)):
+            return True
+    return False
 
 def verify_case_identity(app,pub,names,title,body,identity):
     brand=corroborated_brand(identity)
@@ -317,7 +394,9 @@ class GooglePublic:
                     if len(body)<300:continue
                     # Both title and body must support the exact app or
                     # a publisher-bound mention. Reject sequels.
-                    if not verify_case_identity(app,pub,names,title,body,identity):continue
+                    linked_outcome=linked_app_outcome(identity,page.main_with_links())
+                    named_scope=verify_case_identity(app,pub,names,title,body,identity)
+                    if not (named_scope or linked_outcome):continue
                     if re.search(r"\b"+re.escape(app)+r"\s+(?:2|ii|sequel)\b",norm(title)):continue
                     if not (re.search(r"\b(?:ad revenue|revenue|eCPM|ARPDAU|fill rate|ad earnings)\b",body,re.I)
                             and re.search(r"\b(?:grew|increas\w+|improv\w+|boost\w*|doubl\w+|lift\w*|higher)\b",body,re.I)
@@ -327,6 +406,6 @@ class GooglePublic:
                     except ValueError:d=""
                     year_match=re.search(r"\b(?:publisher results|Ad Manager (?:reporting )?data|AdMob (?:reporting )?data)\s+(20[0-9]{2})\b",body,re.I)
                     result_year=int(year_match.group(1)) if year_match and 2000<=int(year_match.group(1))<=date.today().year else None
-                    found.append({"source":url,"title":title,"scope":identity["app"],"exact_app":True,"date":d,"result_year":result_year,"kind":f"Historical {hub[3]} publisher case","partner_case":True,"monetization":True,"acquisition":False,"context_only":False,"read_mode":"page text","_text":body[:65000]})
+                    found.append({"source":url,"title":title,"scope":identity["app"],"exact_app":True,"date":d,"result_year":result_year,"kind":f"Historical {hub[3]} publisher case","partner_case":True,"monetization":True,"acquisition":False,"context_only":False,"read_mode":"page text","linked_app_outcome":linked_outcome,"outcome_only_scope":bool(linked_outcome and (not named_scope or not short_lead_match(app,title))),"_text":body[:65000]})
                 except (RuntimeError,ValueError,ET.ParseError,TypeError,URLError,TimeoutError,OSError) as e:self.errors.append(str(e)[:160])
         return self.prior_case_insights(identity,found)

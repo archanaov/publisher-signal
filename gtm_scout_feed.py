@@ -184,6 +184,15 @@ def append_cards(c,new):
     for x in new:
         k=identity(x)
         if k not in keys:old.append(x);keys[k]=x
+        elif x["kind"] in AUTHORIZATION_KINDS:
+            # Supersession is permanent for this original authorization event.
+            # A newer trusted runner export must retire that same event in the
+            # dashboard too; an old packet cannot revive it.
+            retired=x.get("authorization_superseded_at")
+            prior=keys[k].get("authorization_superseded_at","")
+            if retired and retired>prior:
+                keys[k]["authorization_superseded_at"]=retired
+                keys[k]["authorization_superseded_reason"]=x.get("authorization_superseded_reason","Comparable authorization changed.")
         elif x["kind"] in {"Current relevant opening (first seen)","New relevant opening (first seen)"}:
             # A newer authoritative export can carry closure or reopening for the same card.
             if x.get("closed_observed"):keys[k]["closed_observed"]=x["closed_observed"]
@@ -281,7 +290,8 @@ def run_daily(c,net=None,clock=None,max_checks=8):
     now=time.time() if clock is None else clock
     if not 1<=max_checks<=30:raise ValueError("Bound 1–30 feeds per invocation")
     init(c);approved=[w for w in watches(c) if w["approved"]];state=get(c,"attempts",{})
-    out={"checked":[],"errors":{},"deferred":[]}
+    joins={"checked":[],"failed":[],"deferred":[]}
+    out={"checked":[],"errors":{},"deferred":[],"aux":{"seller authorization checks":joins}}
     n=net or core.Net(c,{urlsplit(x["url"]).hostname for x in approved}|{a["domain"] for a in apps(c).values()})
     due=[w for w in approved if now-state.get(feed_id(w),{}).get("at",0)>=DAY]
     due.sort(key=lambda w:state.get(feed_id(w),{}).get("at",0))
@@ -309,8 +319,23 @@ def run_daily(c,net=None,clock=None,max_checks=8):
             app_rows=apps(c)
             # Exact join only for registered store-linked domain with a new public ID.
             pending_joins=dict(prior.get("pending_joins",{})) if prior else {}
-            pending_joins.update(dict(delta["added"]))
-            pending_joins={k:d for k,d in pending_joins.items() if rows.get(k)==d}
+            first_seen=dict(prior.get("pending_join_dates",{})) if prior else {}
+            # Old checkpoints may lack observation dates. Recover only from
+            # exact earlier declaration cards; never relabel an undated old
+            # seller as newly discovered. A discovery can remain pending
+            # for 30 days, independently of failed authorization reads.
+            for card in cards(c):
+                if card.get("kind")=="New publisher seller declaration" and card.get("source")==w["url"]:
+                    ck=card.get("event")
+                    if ck in pending_joins and card.get("company")==pending_joins[ck] and ck not in first_seen:
+                        first_seen[ck]=card.get("observed","")
+            for k,d in delta["added"]:
+                pending_joins[k]=d;first_seen[k]=stamp(now)
+            def fresh_join(k,d):
+                try:age=now-datetime.fromisoformat(first_seen[k]).timestamp()
+                except (KeyError,TypeError,ValueError,OverflowError):return False
+                return rows.get(k)==d and 0<=age<=30*DAY
+            pending_joins={k:d for k,d in pending_joins.items() if fresh_join(k,d)}
             changed=pending_joins.copy()
             join_attempts=dict(prior.get("join_attempts",{})) if prior else {}
             import scout_appads
@@ -326,14 +351,24 @@ def run_daily(c,net=None,clock=None,max_checks=8):
                 join_key=app_id if unique else "domain"
                 matching={k for k,d in changed.items() if d==host and join_attempts.get(k+":"+join_key,0)<3}
                 if not matching:continue
-                if c.execute("select count(*) from budget where t>?",(time.time()-DAY,)).fetchone()[0] >=core.GLOBAL_CAP-10:break
                 source="https://"+host+"/app-ads.txt"
-                for k in matching:join_attempts[k+":"+join_key]=join_attempts.get(k+":"+join_key,0)+1
+                if c.execute("select count(*) from budget where t>?",(time.time()-DAY,)).fetchone()[0] >=core.GLOBAL_CAP-10 or getattr(n,"run_count",0)>=core.RUN_CAP-10:
+                    if source not in joins["deferred"]:joins["deferred"].append(source)
+                    continue
                 try:
                     canonical=scout_appads.read(c,n,host,now,__import__("gtm_scout_feed"),core)
-                    if canonical is None:continue
+                    if canonical is None:
+                        if source not in joins["failed"]:joins["failed"].append(source)
+                        continue
                     p={k:row[1] for k,row in canonical.items() if row[0]==w["system"]}
-                except Exception:continue
+                    checked_at=stamp(scout_appads.state(c,__import__("gtm_scout_feed"))["domains"][host]["observed"])
+                except Exception:
+                    if source not in joins["failed"]:joins["failed"].append(source)
+                    continue
+                if source not in joins["checked"]:joins["checked"].append(source)
+                # The three-match limit counts successful comparable reads,
+                # not transient network failures or blocked requests.
+                for k in matching:join_attempts[k+":"+join_key]=join_attempts.get(k+":"+join_key,0)+1
                 existing=cards(c)
                 for k in sorted(matching & p.keys()):
                     join_attempts[k+":"+join_key]=3
@@ -341,11 +376,12 @@ def run_daily(c,net=None,clock=None,max_checks=8):
                     # already one opportunity. Do not add a duplicate card.
                     if any(x.get("source")==source and x.get("event")==k and x.get("kind") in {"New exact app-domain authorization","New publisher-domain authorization","New direct app-ads authorization"} for x in existing+events):continue
                     for ident,owner in owners:
-                        owner["ad_evidence"]=source;owner["ad_evidence_at"]=stamp(now)
+                        owner["ad_evidence"]=source;owner["ad_evidence_at"]=checked_at
                         app_rows[ident]=owner
-                    events.append(make_card("New exact app-domain authorization" if unique else "New publisher-domain authorization",w["label"],a["company"],source,stamp(now),event=k,app=a["app"] if unique else "",bundle=app_id if unique else "",store=a["store"] if unique else "",seller_source=w["url"],relationship=p[k],programmatic_evidence=source,scope="Developer-domain authorization only; "+("app identity is store-linked, not proof of app-specific integration." if unique else "multiple store-linked apps, so select the exact app before outreach."),reason="First observed seller declaration and matching exact ad-system/ID in developer app-ads.txt. Actual onboarding date, live demand and placement are unconfirmed."))
+                    events.append(make_card("New exact app-domain authorization" if unique else "New publisher-domain authorization",w["label"],a["company"],source,first_seen[k],event=k,authorization_checked_at=checked_at,app=a["app"] if unique else "",bundle=app_id if unique else "",store=a["store"] if unique else "",seller_source=w["url"],relationship=p[k],programmatic_evidence=source,scope="Developer-domain authorization only; "+("app identity is store-linked, not proof of app-specific integration." if unique else "multiple store-linked apps, so select the exact app before outreach."),reason=f"Seller declaration first observed {first_seen[k][:10]}; exact ad-system/ID authorization in developer app-ads.txt checked {checked_at[:10]}. Actual onboarding date, live demand and placement are unconfirmed."))
             # Keep bounded pending joins so newly tracked apps can be connected later.
-            fresh["pending_joins"]=dict(list(pending_joins.items())[-1000:])
+            fresh["pending_joins"]=dict(sorted(pending_joins.items(),key=lambda pair:(first_seen[pair[0]],pair[0]))[-1000:])
+            fresh["pending_join_dates"]={k:first_seen[k] for k in fresh["pending_joins"]}
             fresh["join_attempts"]={key:v for key,v in join_attempts.items() if key.split(":",1)[0] in fresh["pending_joins"]}
             with c:
                 if prior:retire_authorizations(c,w["url"],rows,stamp(now),seller=True)
@@ -661,7 +697,7 @@ def daily(c,clock=None,net=None,max_checks=8):
         if not w.get("approved"):continue
         try:discovery_results["app discovery "+w["url"]]=scout_discovery.check(c,n,w,t,__import__(__name__) if __name__!="__main__" else __import__("gtm_scout_feed"),core)
         except Exception as e:discovery_results["app discovery "+w["url"]]="failed: "+str(e)[:150]
-    out=run_daily(c,n,t,max_checks);out["aux"]=discovery_results
+    out=run_daily(c,n,t,max_checks);out["aux"].update(discovery_results)
     import scout_appads
     try:out["aux"]["direct app-ads.txt"]=scout_appads.check_due(c,n,t,__import__("gtm_scout_feed"),core)
     except ValueError:out["aux"]["direct app-ads.txt"]="Ledger needs review; no independent comparisons."

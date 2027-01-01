@@ -92,6 +92,7 @@ def current_objectives(case, identity):
 def strategy_family(angle):
     """Compare dissimilar opportunities on the same commercial question."""
     a=angle.casefold()
+    if "quality-controlled auction" in a: return "quality"
     if any(k in a for k in ("latency","performance","render-rate","lightweight","sdk")): return "performance"
     if any(k in a for k in ("floor","price floor")): return "floor"
     if any(k in a for k in ("purchase","membership","free-tier","paid","payer","retention","liveops")): return "purchase"
@@ -121,6 +122,7 @@ def opportunity_evidence(option):
 
 # The trade-off describes the *test*, not a diagnosis of the publisher.
 TRADEOFF_CHECK = {
+    "quality": "Confirm approved supply routes and creative/category restrictions before testing demand; measure complaints and net yield.",
     "performance": "Confirm existing ad load time and show rate before changing integration.",
     "floor": "Check whether floors are limiting fill before changing them.",
     "purchase": "Confirm eligible free users and protect IAP or subscription conversion.",

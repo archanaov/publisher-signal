@@ -2,6 +2,16 @@
 import re
 
 PROPOSALS={
+    "Historical linked-app ad outcome": (
+        "Incremental demand without format assumptions",
+        "TapMind could compare extra brand, agency and programmatic demand on eligible existing ads without increasing frequency.",
+        "First confirm live placements, mediation and commercial eligibility. Compare net revenue per eligible request, fill, show rate and retention at the same frequency; avoid assuming which historical intervention produced the result.",
+    ),
+    "Historical quality-controlled auction expansion": (
+        "Approved routes and creative-quality protection",
+        "TapMind could explore eligible brand, agency and programmatic demand through your approved buying routes, keeping creative controls and ad frequency unchanged.",
+        "First confirm allowed commercial routes and existing creative/category blocks. Hold floors, frequency and eligibility fixed; compare net revenue per eligible request, creative rejection and complaint rates, retention and paid conversion. Do not add a source to a reserved route or use sensitive customer data.",
+    ),
     "Historical controlled rewarded auction experiment": (
         "Incremental rewarded demand with matched control",
         "If those placements still run, TapMind could test extra brand, agency and programmatic demand without changing rewards or frequency.",
@@ -89,6 +99,28 @@ def action_candidates(case,app):
     rows=[]
     def add(angle,hook,why,priority=7):
         rows.append((angle,why+" The historical experiment does not establish the current stack or results.",hook+" "+PROPOSALS[angle][1]+" Open to a quick 15-minute call?",hook,priority))
+    # A selective auction with reserved demand routes and enforced creative
+    # controls changes eligibility, not merely bidder count.  Parse completed
+    # statements independently; an intended goal or generic brand-safety
+    # claim cannot establish an executed constraint.  When only the outcome
+    # app is linked, make the earlier setup portfolio-level, not a claim of
+    # app-specific mediation or current supplier exclusivity.
+    sentences=re.split(r"(?<=[.!?])\s+|[\n\r]+",case.get("_text", ""))
+    certain=[x for x in sentences if not re.search(uncertain,x,re.I) and not re.search(unrelated,x,re.I)]
+    route=any(re.search(r"\b(?:used|reserved|restricted|limited|kept)\b[^.!?]{0,100}\b(?:waterfall|auction|buying route|demand route)\b[^.!?]{0,65}\b(?:exclusively|only|reserved)\b",x,re.I) for x in certain)
+    # Distinguish enforcing creative-level review from an aspiration.
+    creative=any(re.search(r"\b(?:filtered out|screened|blocked|excluded|removed)\b[^.!?]{0,75}\b(?:ad creatives?|ads?|advertiser categories?)\b",x,re.I) for x in certain)
+    test=any(re.search(r"\b(?:tested|piloted|trialed|trialled)\b[^.!?]{0,75}\b(?:hybrid setup|hybrid mediation|auction|bidders?|mediation group)\b",x,re.I) for x in certain)
+    outcome=any(re.search(r"\b(?:daily earnings|ad revenue|eCPMs?|ad yield|ARPDAU)\b",x,re.I) and re.search(done,x,re.I) for x in certain)
+    if (case.get("partner_case") and route and creative and test and outcome
+            and not re.search(r"\b(?:another app|different app|other title|separate app|other game)\b",t,re.I)):
+        hook=f"I read the earlier {app} case on balancing auction growth with creative quality."
+        add("Historical quality-controlled auction expansion",hook,
+            "The earlier publisher experiment describes reserved demand routes, screened creatives and a measured auction test. The combined interventions do not establish demand-only uplift. The route restriction belongs to the historical strategy, not a verified current agreement. Confirm commercial and creative eligibility before testing incremental demand.",13)
+    if case.get("outcome_only_scope"):
+        add("Historical linked-app ad outcome",f"I saw a published ad-yield result for {app}.",
+            "The in-text exact store link verifies the historical measured app, but does not assign the whole publisher's strategy or formats to that app. Avoid a placement or mediation assertion.",2)
+        return rows
     if p:=passage(r"\b(?:tested|experiment|compared|validate)\b",r"\bnative ads?\b",r"\bbanner ads?\b",r"\b(?:lock screen|short dwell|short sessions)\b",r"\b(?:faster load time|load time is crucial|render time)\b"):
         add("Historical short-dwell banner yield",f"I read how {app} previously compared banners with native ads for a short-dwell screen.","The app-specific experiment identifies rendering speed as a likely reason for prior yield, so favor compatible demand and measure show rate and task performance.",10)
     # Combined product-discovery and native-format interventions cannot

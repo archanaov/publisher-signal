@@ -7,7 +7,7 @@ from html.parser import HTMLParser
 from datetime import date, datetime
 import re,time,hashlib
 from urllib.error import URLError
-from public_google import GooglePublic, Page, alias, norm, short_lead_match, verify_case_identity, key_match
+from public_google import GooglePublic, Page, alias, norm, short_lead_match, verify_case_identity, key_match, linked_app_outcome
 
 HUBS=(
     ("https://unity.com/solutions/app-monetization", "/resources/", "Unity"),
@@ -92,8 +92,10 @@ class PartnerPublic(GooglePublic):
                     page=Page();page.feed(self.read(url,1500000).decode("utf8","replace"))
                     if page.restrictions():continue
                     body=" ".join(page.main);title=" ".join(page.title).strip()
-                    if len(body)<300 or not verify_case_identity(app,pub,leads,title,body,identity):continue
-                    if partner=="Unity":
+                    linked_outcome=linked_app_outcome(identity,page.main_with_links())
+                    named_scope=verify_case_identity(app,pub,leads,title,body,identity)
+                    if len(body)<300 or not (named_scope or linked_outcome):continue
+                    if partner=="Unity" and not linked_outcome:
                         # A publisher-only slug is merely a navigation lead.
                         # Require the exact app in the article and either
                         # title app match or publisher title + publisher body.
@@ -119,7 +121,7 @@ class PartnerPublic(GooglePublic):
                                 if stamp:break
                     found.append({"source":url,"title":title,"scope":identity["app"],"exact_app":True,"date":stamp,
                         "kind":f"Historical {partner} publisher case","partner_case":True,"monetization":True,
-                        "acquisition":False,"context_only":False,"read_mode":"page text","_text":body[:65000]})
+                        "acquisition":False,"context_only":False,"read_mode":"page text","linked_app_outcome":linked_outcome,"outcome_only_scope":bool(linked_outcome and (not named_scope or not short_lead_match(app,title))),"_text":body[:65000]})
                     break
             except (RuntimeError,ValueError,TypeError,OSError) as err:
                 if not self.fetch and (isinstance(err,(TimeoutError,URLError)) or "timed out" in str(err).lower()):

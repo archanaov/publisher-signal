@@ -15,7 +15,7 @@ from website_research import store_links, merge_links, navigation, product_facts
 from source_catalog import catalog_matches
 from business_reports import report_queries, report_row
 from sec_research import SecDesk
-from public_google import GooglePublic
+from public_google import GooglePublic, linked_app_outcome, linked_case_lead
 from public_partner import PartnerPublic
 from publisher_context import ownership_candidate,ownership_lead,news_row,host_matches,PARTNER_HOSTS
 from urllib.parse import parse_qs, urlsplit, urlunsplit
@@ -1063,6 +1063,8 @@ class Desk:
                             if len(out["evidence"])>=8:break
                             continue
                     host=urlsplit(key).hostname if key else ""
+                    linked_outcome=bool(verified and row.get("read_mode")=="page text" and host_matches(host,PARTNER_HOSTS) and key and re.search(r"/(?:home/resources|resources|success-stories|case-studies|customer-stories)/[^/]+",urlsplit(key).path,re.I) and linked_app_outcome(out.get("identity") or {},row["_text"]))
+                    if linked_outcome:exact_app=True
                     # An affirmative product-wide no-ad policy is a hold,
                     # even if historical cases/SDK estimates indicate scale.
                     from opportunity_reasoning import publisher_no_ads_policy
@@ -1162,7 +1164,7 @@ class Desk:
                             continue
                     compact_case=bool(verified and host_matches(host,PARTNER_HOSTS) and (exact_store_brand_case(out["identity"] or {},row["title"],row["_text"],ident) or partner_named_app_case(out["identity"] or {},row["title"],row["_text"],ident)))
                     owner_named_preview=bool(not verified and host_matches(host,PARTNER_HOSTS)
-                        and partner_named_app_case(out["identity"] or {},row["title"],row["_text"],ident))
+                        and (partner_named_app_case(out["identity"] or {},row["title"],row["_text"],ident) or linked_case_lead(out["identity"] or {},row["title"],row["_text"])))
                     if not (exact_name or exact_app or exact_brand or compact_case or owner_named_preview):
                         continue
                     if key and out["identity"]:
@@ -1172,7 +1174,7 @@ class Desk:
                             if len(out["evidence"])>=8:break
                             continue
                     case=bool(re.search(r"case stud(?:y|ies)|success stor(?:y|ies)|\/case[-_]?stud|\/case/",row["title"]+" "+row["url"],re.I))
-                    title_entity=f" {clean(lookup_name)} " in f" {clean(row['title'])} " or f" {clean(brand)} " in f" {clean(row['title'])} " or paired_alias or compact_case or owner_named_preview
+                    title_entity=linked_outcome or f" {clean(lookup_name)} " in f" {clean(row['title'])} " or f" {clean(brand)} " in f" {clean(row['title'])} " or paired_alias or compact_case or owner_named_preview
                     title_outcome=bool(re.search(r"fill rates?|CPMs?|ad revenue|ad monetization|app[- ]open revenue|arpdau|ad earnings",row["title"],re.I))
                     owner_ad_case_title=bool(title_entity and host_matches(host,PARTNER_HOSTS) and re.search(r"\b(?:total|overall|combined) revenue\b",row["title"],re.I) and re.search(r"\b(?:rewarded|app[- ]open|interstitial|banner|native) (?:video )?ads?\b",row["title"],re.I))
                     rankings=bool(re.search(r"top grossing|top \d+|leaderboard|rankings",row["title"],re.I))
@@ -1221,7 +1223,7 @@ class Desk:
                     kind="Historical LiveOps case: payer segments" if liveops_signal else "Mixed: acquisition and monetization signals" if acquisition and yield_signal else "Potential monetization case" if yield_signal else "Acquisition case" if acquisition else "Case study: scope unverified"
                     app=(out["identity"] or {}).get("app", name)
                     full_app=clean(app)
-                    app_exact=len(full_app)>=5 and f" {full_app} " in f" {clean(hay)} " or bool(verified and paired_alias and host_matches(host,PARTNER_HOSTS))
+                    named_app_scope=len(full_app)>=5 and f" {full_app} " in f" {clean(hay)} " or bool(verified and paired_alias and host_matches(host,PARTNER_HOSTS))
                     short_app=app.split(":")[0].split("™")[0].split("®")[0].strip()
                     in_title=len(clean(short_app))>=8 and f" {clean(short_app)} " in f" {clean(row['title'])} "
                     # Short store branding can be accepted for a historical partner case
@@ -1235,11 +1237,12 @@ class Desk:
                         or corroborated_short_app_case(out["identity"] or {},row["title"],row["_text"],ident)
                         or exact_store_brand_case(out["identity"] or {},row["title"],row["_text"],ident)
                         or partner_named_app_case(out["identity"] or {},row["title"],row["_text"],ident)))
+                    app_exact=linked_outcome or named_app_scope
                     scope=brand if app_exact or strong_short or liveops_signal or (in_title and acquisition and not yield_signal) else lookup_name
                     if verified:
                         kind=kind.replace("Potential monetization case","Historical monetization case").replace("Mixed: acquisition and monetization signals","Historical case: acquisition and monetization")
                     out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],"kind":kind,
-                        "scope":scope,"exact_app":app_exact or strong_short or (exact_app and liveops_signal),"verified_format_scope":verified_format_scope,"partner_case":host_matches(host,PARTNER_HOSTS),"first_party":bool(objective_first_party),"monetization":yield_signal,"acquisition":acquisition,"liveops_signal":liveops_signal,"liveops_hint":liveops_hint,
+                        "scope":scope,"exact_app":app_exact or strong_short or (exact_app and liveops_signal),"linked_app_outcome":linked_outcome,"outcome_only_scope":bool(linked_outcome and (not (named_app_scope or strong_short) or f" {alias} " not in f" {title_words} ")),"verified_format_scope":verified_format_scope,"partner_case":host_matches(host,PARTNER_HOSTS),"first_party":bool(objective_first_party),"monetization":yield_signal,"acquisition":acquisition,"liveops_signal":liveops_signal,"liveops_hint":liveops_hint,
                         "read_mode":row.get("read_mode","search preview"),"context_only":verified and not (yield_signal or acquisition or liveops_signal),"_text":row["_text"]})
                     if len(out["evidence"])>=8:
                         break
@@ -1336,7 +1339,7 @@ class Desk:
                         out["searches"]+=1
                         response=client.fetch_articles(article_urls,
                           f"Read the exact publisher article for {app}. Preserve the actual previously implemented rewarded ad format, the player's opt-in choice and feedback, and exact named app. Do not infer current ads, financial results or current mediation." if design_focus else
-                          f"Read the actual source for listed publisher {name} and exact target app {app} (base title {brand}); distinguish similarly named sequels and other portfolio titles. Extract the specific sentence naming the target app and its operating performance in a business review, or ad monetization evidence. For a LiveOps case, preserve exact player-paying-status segmentation, offer strategy, events, and the app name; do not treat IAP results as ad yield. For first-party historical ad design, preserve the precise implemented ad format, explicit opt-in design and player feedback even if no numeric ad outcomes are disclosed. Include the issuer's heading and period. Read recent verified product or ad-format announcements, or the relevant section of an earnings release or PDF. Extract title, reporting period/date, correct issuer, named publisher/app, and the exact commercial evidence (advertising revenue direction, premium or open programmatic volume, demand, ad formats, or historical case-study outcome). Preserve the actual sentence documenting an executed ad format or integration (including specific native MREC, banner floor-price tests, native video, outstream, interstitial or rewarded formats, bidder-pool expansion, bidding and waterfall, or ad-free benefits) and nearby audience UX, performance/retention or revenue context, even if a numeric outcome is unavailable. Preserve the main-text sentences, not navigation or search snippets. Distinguish explicit portfolio-level strategy from app-specific evidence and proposed future formats. If an interim report explicitly describes the exact game’s sustained long-term operations, preserve that sentence and reporting period; never confuse a sequel with the original. For official lifecycle notices preserve the exact target app heading and complete sentence specifying end-of-service effective date. Do not infer current app performance.")
+                          f"Read the actual source for listed publisher {name} and exact target app {app} (base title {brand}); distinguish similarly named sequels and other portfolio titles. Extract the specific sentence naming the target app and its operating performance in a business review, or ad monetization evidence. For a LiveOps case, preserve exact player-paying-status segmentation, offer strategy, events, and the app name; do not treat IAP results as ad yield. For first-party historical ad design, preserve the precise implemented ad format, explicit opt-in design and player feedback even if no numeric ad outcomes are disclosed. Include the issuer's heading and period. Read recent verified product or ad-format announcements, or the relevant section of an earnings release or PDF. Extract title, reporting period/date, correct issuer, named publisher/app, and the exact commercial evidence (advertising revenue direction, premium or open programmatic volume, demand, ad formats, or historical case-study outcome). Preserve the actual sentence documenting an executed ad format or integration (including specific native MREC, banner floor-price tests, native video, outstream, interstitial or rewarded formats, bidder-pool expansion, bidding and waterfall, or ad-free benefits) and nearby audience UX, performance/retention or revenue context, even if a numeric outcome is unavailable. Preserve the main-text sentences and any actual inline official app-store links in those sentences, not navigation or search snippets. Distinguish explicit portfolio-level strategy from app-specific evidence and proposed future formats. If an interim report explicitly describes the exact game’s sustained long-term operations, preserve that sentence and reporting period; never confuse a sequel with the original. For official lifecycle notices preserve the exact target app heading and complete sentence specifying end-of-service effective date. Do not infer current app performance.")
                         allowed={article_key(url) for url in article_urls}
                         seen=set()
                         for row in source_rows(response,article=True):

@@ -104,6 +104,13 @@ def validate_state(k,d):
             if not isinstance(values,dict) or len(values)>maximum:raise ValueError("Invalid seller snapshot history")
             for key,domain in values.items():
                 if not re.fullmatch(r"[a-f0-9]{64}",key) or not feed.valid_domain(domain):raise ValueError("Invalid hash or domain")
+        dates=d.get("pending_join_dates",{})
+        if not isinstance(dates,dict) or not set(dates)<=set(d.get("pending_joins",{})):raise ValueError("Invalid seller join date history")
+        for when in dates.values():
+            try:
+                dt=datetime.fromisoformat(when)
+                if dt.tzinfo is None or not 0<dt.timestamp()<=time.time()+60:raise ValueError()
+            except (TypeError,ValueError,OverflowError):raise ValueError("Invalid seller join date")
 
 def restore(c,blob):
     """Only restore into empty local store; no reset/overwrite of prior accounting."""
@@ -579,6 +586,8 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
             dates="Observed "+x["observed"][:10]
             if x.get("publication_date"):
                 dates+=" · Source dated "+x["publication_date"][:10]
+            if x.get("authorization_checked_at"):
+                dates+=" · Authorization checked "+x["authorization_checked_at"][:10]
             st.caption(a["priority"]+" · "+v["priority"]+" | "+dates)
             st.write("**Why prioritize:** "+a["reason"])
             if not safe_prepared(x):st.caption("Next: "+a["next_action"])

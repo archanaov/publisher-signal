@@ -100,6 +100,7 @@ def product_ad_guard(identity):
         ("health_tracking","without using sensitive health data"),
         ("membership","while protecting membership value"),
     ) if f.get(feature)),
+       "without using sensitive financial data or disrupting comparison and purchase decisions" if re.search(r"\b(?:finance|financial)\b",str(identity.get("category") or ""),re.I) else
        "while protecting purchase conversion" if identity.get("iap_disclosed") else
        "without increasing ad frequency")
 
@@ -111,6 +112,7 @@ def strategic_case_hooks(case, app, identity):
     """
     if (case.get("context_only") or not case.get("exact_app") or not case.get("monetization") or
         case.get("read_mode") not in {"page text","article extract"}):return []
+    if case.get("outcome_only_scope"):return action_candidates(case,app)
     t=re.sub(r"\s+"," ",case.get("_text",""))
     if not t:return []
     matches=[]
@@ -225,7 +227,7 @@ def specific_case_hook(case, app):
     """Derive one historical, placement-specific opportunity from read evidence.
     No source title, search snippet or benchmark identity is enough.
     """
-    if (case.get("context_only") or not case.get("monetization") or
+    if (case.get("context_only") or case.get("outcome_only_scope") or not case.get("monetization") or
         case.get("read_mode") not in {"page text","article extract"}):
         return None
     t=case.get("_text","")
@@ -400,7 +402,7 @@ def specific_case_hook(case, app):
     return None
 
 def case_hook(case):
-    if case.get("context_only") or case.get("read_mode") in {"search preview","search preview only"}:return None
+    if case.get("context_only") or case.get("outcome_only_scope") or case.get("read_mode") in {"search preview","search preview only"}:return None
     content=case["_text"]
     scope = case["scope"]
     monetization=case["monetization"]
@@ -1479,8 +1481,8 @@ def smart_linkedin(option,app,identity,usp):
         line="Could TapMind add compatible demand while protecting episode completion and retention?"
     elif angle=="Historical bidding and waterfall strategy" and f.get("document_editing"):
         line="Could TapMind add compatible demand on eligible free-tier ads without interrupting editing or reducing paid-plan value?"
-    if option.get("case_hook") and f.get("financial_transactions") and "sensitive" not in line:
-        line=line.rstrip(".")+" while protecting payments and sensitive account data."
+    if option.get("case_hook") and (f.get("financial_transactions") or re.search(r"\b(?:finance|financial)\b",str(identity.get("category") or ""),re.I)) and "sensitive" not in line:
+        line=line.rstrip(".")+(" while protecting payments and sensitive account data." if f.get("financial_transactions") else " without using sensitive financial data.")
     elif option.get("case_hook") and (f.get("health_tracking") or f.get("walking_rewards")) and "sensitive" not in line:
         line=line.rstrip(".")+(" and" if "without " in line.lower() else "")+" without using sensitive health or activity data."
     elif option.get("case_hook") and f.get("weather_alerts") and "weather alerts" not in line:
