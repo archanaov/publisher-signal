@@ -2,6 +2,11 @@
 import re
 
 PROPOSALS={
+    "Historical rewarded connectivity access": (
+        "Reward-cost-aware demand",
+        "If those rewarded units still run, TapMind could test eligible brand, agency and programmatic demand without increasing frequency or changing the free data benefit.",
+        "Hold reward size, frequency and eligibility fixed; compare net revenue per completed reward after connectivity costs, completion and retention, and protect connection success and paid-plan conversion.",
+    ),
     "Historical responsive banner geometry": (
         "Layout-preserving banner demand",
         "If those adaptive banners still run, TapMind could test eligible brand, agency and programmatic demand without changing the screen layout.",
@@ -108,6 +113,10 @@ def action_candidates(case,app):
         add("Historical mediation consolidation and ad quality",f"I read how {app} previously consolidated mediation to improve ad quality and retention.","Prior fragmentation harmed the experience; test compatible demand within the existing system rather than ask for another mediation platform.",9)
     if p:=passage(r"\b(?:A/B tests?|A/B tested|tested|testing|evaluated|experimented with)\b[^.!?]{0,130}\bbanner ads?\b",r"\bbanners?(?: ads?)?\b[^.!?]{0,110}\b(?:as much revenue as|comparable revenue to|matched|outperformed|earned more than)\b[^.!?]{0,55}\binterstitials?\b",r"\b(?:user experience|retention|organic downloads|reviews)\b"):
         add("Historical banner versus fullscreen yield",f"I read how {app} previously tested banners alongside interstitials.","The historical format comparison suggests testing existing non-fullscreen yield first, rather than increasing interruption frequency.",9)
+    # A reward with a real service delivery cost must cover that cost;
+    # additional demand is different from adding forced impressions or increasing the benefit.
+    if p:=passage(r"\b(?:implemented|introduced|adopted|tested|rolled out|launched)\b[^.!?]{0,100}\brewarded interstitial ads?\b",r"\b(?:free (?:mobile )?data|internet access at no (?:monetary )?cost|no.cost internet access)\b",r"\b(?:watching an ad|watch an ad|in exchange for|opt[- ]in)\b",r"\b(?:ad frequency|frequency controls?|frequency caps?)\b"):
+        add("Historical rewarded connectivity access",f"I read how {app} previously used rewarded ads to offer free connectivity.","The documented reward is a service with a delivery cost; compare the incremental net yield of the existing opt-in placement, not simply more impressions.",10)
     # A responsive banner's size policy is a distinct UX intervention.
     # Do not attribute its historical format uplift to incremental demand.
     if p:=passage(r"\b(?:adopted|decided to adopt|implemented|tested|introduced|rolled out)\b[^.!?]{0,100}\badaptive banners?\b",r"\b(?:screen sizes?|device orientations?|screen dimensions?)\b",r"\b(?:user experience|engagement|CTR|click.through|layout)\b"):

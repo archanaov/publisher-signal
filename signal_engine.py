@@ -7,6 +7,7 @@ from datetime import date
 from email.utils import parsedate_to_datetime
 import threading
 from pitch import ranked_suggest, clean, implemented_format_evidence
+from case_actions import action_candidates
 from opportunity_reasoning import historical_supplier_constraint
 from appgoblin import signals
 from apple_lookup import lookup as apple_lookup, identity as apple_identity
@@ -256,7 +257,8 @@ def case_matches_app_descriptor(app, title, body, ident=""):
         return False
     if ident and PACKAGE.fullmatch(ident) and re.search(r"(?<![\w.])"+re.escape(ident)+r"(?![\w.])",body):
         return True
-    rest=clean(app[len(brand):])
+    rest=re.sub(r"\bwi\s+fi\b","wifi",clean(app[len(brand):]))
+    text=re.sub(r"\bwi\s+fi\b","wifi",text)
     tokens={w for w in rest.split() if len(w)>=3 and w not in {"app","game","free","the","and","for","with","pro","mobile","android","ios","new"}}
     if len(tokens)<2:return False
     matched=tokens.intersection(text.split())
@@ -1201,7 +1203,8 @@ class Desk:
                                           r"banners?|native (?:ads?|video|formats?|MREC)|MREC|app[- ]open|in.app ads?|ad placements?|ad demand|fill rates?)\b",article_body,re.I))
                     if verified and title_entity and (first_party or host_matches(host,PARTNER_HOSTS)):
                         verified_format_scope=verified_format_case_scope(brand,name,row["title"],article_body)
-                        if verified_format_scope or (exact_app and implemented_format_evidence(article_body)) or ((compact_case or exact_app) and (hybrid_ad_revenue_outcome(article_body) or mediation_quality_outcome(article_body))):
+                        service_case=bool(exact_app and host_matches(host,PARTNER_HOSTS) and any(c[0]=="Historical rewarded connectivity access" for c in action_candidates({"source":row["url"],"exact_app":True,"monetization":True,"read_mode":row["read_mode"],"_text":article_body},(out["identity"] or {}).get("app",name))))
+                        if verified_format_scope or service_case or (exact_app and implemented_format_evidence(article_body)) or ((compact_case or exact_app) and (hybrid_ad_revenue_outcome(article_body) or mediation_quality_outcome(article_body))):
                             yield_signal=True
                     liveops_signal=bool(exact_app and liveops_hint and re.search(r"\b(?:paying|payers?)\b",row["_text"],re.I)
                         and re.search(r"\b(?:non[- ]paying|non[- ]payers?|free players)\b",row["_text"],re.I)

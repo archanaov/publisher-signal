@@ -1,14 +1,38 @@
 # Publisher Signal
 
-Standalone private Streamlit app for publisher ad-monetization research. It is not OSIE or App Research Finder. It doesn't search for people, contact anybody, or send outreach.
+Research-first Streamlit workspace for publisher-side ad monetization. Publisher Signal researches an app and explains the most relevant monetization opportunity. GTM Scout discovers and tracks potential leads, then hands them to the same research workflow. The system prepares drafts only; it never sends outreach.
 
-## Start the app
+## Quick start
+
+[Open Publisher Signal](https://archanaov-publisher-signal.streamlit.app/).
+
+**Analyze an app**
+
+1. Enter the Android package ID, numeric iOS App Store ID, `ios:bundle.id`, store URL or publisher name. Exact store IDs are best.
+2. Click **Research**. Leave thorough research on for the most complete bounded search. Efficient mode reduces calls; a partial result is possible.
+3. Read the best opportunity and why it outranks alternatives. Check the evidence and what to validate.
+4. Copy the LinkedIn or email draft. Add an optional known contact and role in the private workspace.
+
+**Find and work a lead**
+
+1. Unlock the private workspace and open **GTM Scout**. Use **Run now** when shared scanning is configured and due; otherwise the UI identifies the required runner.
+2. Select a lead and click **Research**. If it is not yet qualified, verify the exact ad-supported app and audience (confirmed DAU >5,000 or exact recent AppGoblin-estimated MAU >7,000; not interchangeable).
+3. Review the app-specific opportunity and proof, then copy the draft. Use **Mark done** after outreach or put an existing discussion on hold.
+
+**How to interpret a result**
+
+- A current, exact product/issuer source can establish a verified fact. Historical results explain a past experiment, not current pain or partner status. Category-based opportunities are hypotheses to validate.
+- The engine compares opportunities and the relevant TapMind capability; it does not assume AdMob is the live stack. No advertisements, shutdown, uncertain identity or other disqualifying evidence may produce a hold rather than a draft.
+- A sellers.json declaration or app-ads.txt authorization is not proof of active mediation, impressions, relationship start date or spend.
+- Public search ranking, source availability and free quotas limit coverage. An unverified preview is not evidence. Read the coverage panel before treating any result as complete.
+
+## Run locally
 
 Requires Python 3.10+ and an internet connection. Install dependencies once: `python -m pip install -r requirements.txt`. Then start: `python -m streamlit run app.py --server.address 127.0.0.1`.
 
-Paste an Android package ID or an official store URL. Research runs only on submission. Android app identity must match an exact official listing or an official developer page that links to that exact listing. Apple IDs and company names are accepted for lookup but Android is the live-validated path.
+The default external search path uses bounded public-source requests and [Parallel MCP](https://docs.parallel.ai/integrations/mcp/quickstart). It has no paid fallback. Efficient mode limits general search-service requests to 10; thorough research without efficient mode is bounded at 15. Exact store, direct publisher and partner reads have separate bounds. A provider cooldown stops further calls; previously read evidence remains labeled.
 
-The default path is anonymous [Parallel MCP](https://docs.parallel.ai/integrations/mcp/quickstart). It uses 1–4 bounded search or fetch calls per lookup and does not accept a token, attempt a paid fallback, extract people, persist a corpus, or send messages. Rate limiting and ranking changes can produce a partial brief. A qualification question is deliberately shown instead of a confident pitch when only generic evidence is available.
+During development the hosted public QA route exposes **public-source Analyze only**, with a capped research allowance. Scout, personal contact fields, private bookmarks, batch uploads and configured AppGoblin secrets remain protected. See the private-runner documentation for Scout configuration and operational limitations.
 
 ## Optional AppGoblin
 
@@ -23,7 +47,7 @@ Off by default. The app links to the exact app's public report; this link does n
 The library includes links to partner-run resource hubs (not a crawl allowlist). Independently reviewed direct article links and short original notes can be saved and searched by publisher, app, or market. Saved links also appear next to matching research briefs. The anonymous search tool is live only: snippets and previous results are not copied into the bookmark database. The app does not download publisher libraries, schedule a crawler, or copy article text. The local bookmark database is ignored by Git and must be backed up separately if used.
 
 ### Private access on Render Free
-Deploy this private repo as a **Docker** web service on **Free**, without a payment method. Use Render's default TCP health check and HTTPS endpoint. Set a privately generated bcrypt hash (cost 12–14) as the secret environment variable `PUBLISHER_SIGNAL_PASSWORD_HASH`. Use the separate app username `archana`; never reuse or commit your GitHub password. Startup refuses to expose the app if the hash is missing. Caddy protects both the page and WebSocket; Streamlit listens only on localhost. Keep AppGoblin off unless you have separately verified free access and permissions. Render Free sleeps and may discard the bookmark database: use **Evidence library → Back up or restore your links** after making changes.
+Deploy this repo as a **Docker** web service on **Free**, without a payment method. Use Render's default TCP health check and HTTPS endpoint. Set a privately generated bcrypt hash (cost 12–14) as the secret environment variable `PUBLISHER_SIGNAL_PASSWORD_HASH`. Use the separate app username `archana`; never reuse or commit your GitHub password. Startup refuses to expose the app if the hash is missing. Caddy protects both the page and WebSocket; Streamlit listens only on localhost. Keep AppGoblin off unless you have separately verified free access and permissions. Render Free sleeps and may discard the bookmark database: use **Evidence library → Back up or restore your links** after making changes.
 
 ### Publisher domain directory
 

@@ -44,7 +44,10 @@ def match(card,identity):
     bundle=plain(card.get("bundle"))
     from gtm_scout_feed import publisher_key
     owner=publisher_key(card.get("company"))
-    if bundle:return (bundle==ident or (ident.isdigit() and bundle==identity.get("bundle_id"))) and (not owner or owner==publisher_key(identity.get("publisher")))
+    # Scout cards store Android package IDs or numeric iOS IDs. A bare
+    # Android-shaped ID matching the iOS bundle name is NOT proof of the
+    # same platform inventory. Explicit ios: bundle references can be matched.
+    if bundle:return target_matches(bundle,identity) and (not owner or owner==publisher_key(identity.get("publisher")))
     return bool(norm(card.get("company")) and norm(card.get("company"))==norm(identity.get("publisher")))
 def audience(brief,card,dau=None,dau_confirmed=False,dau_date=None):
     identity=brief.get("identity") or {}
@@ -60,12 +63,17 @@ def audience(brief,card,dau=None,dau_confirmed=False,dau_date=None):
     manual_date=isinstance(dau_date,date) and 0<=(date.today()-dau_date).days<=30
     verified_dau=dau if dau_confirmed and manual_date and type(dau) is int and 0<=dau<10**13 and exact else None
     revenue=(summary.get("metrics") or {}).get("Estimated monthly ad revenue (USD)")
-    ad=bool(identity.get("ads_disclosed") or identity.get("website_ads_documented") or summary.get("ad_supported") is True
-            or (type(revenue) in (int,float) and revenue>0))
+    # Model-implied ad revenue alone cannot override a contradictory provider
+    # ad-support flag. A current official ad disclosure is a separate, stronger signal.
+    official_ads=bool(identity.get("ads_disclosed") or identity.get("website_ads_documented"))
+    modeled_conflict=(summary.get("ad_supported") is False and type(revenue) in (int,float) and revenue>0)
+    ad=bool(official_ads or summary.get("ad_supported") is True
+            or (not modeled_conflict and type(revenue) in (int,float) and revenue>0))
     rec=brief.get("recommendation") or {}
     if not exact:status="Hold · verify exact store identity and publisher match"
     elif rec.get("hold_outreach"):status="Hold · publisher policy against advertising" if rec.get("hold_reason")=="publisher_policy_no_ads" else "Hold · verified publisher outreach exclusion"
     elif summary.get("market_status")=="REMOVED":status="Hold · listing reported removed"
+    elif not official_ads and modeled_conflict:status="Hold · contradictory modeled ad-support evidence; verify current inventory"
     elif not ad:status="Hold · verify current ad-supported inventory"
     elif verified_dau is not None and verified_dau>5000:status="Qualified · publisher-confirmed DAU > 5,000"
     elif mau is not None and mau>7000:status="Qualified · estimated MAU > 7,000"

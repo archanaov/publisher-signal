@@ -363,7 +363,11 @@ def render_research(st,x,key,c=None):
     from datetime import date
     from scout_auto import candidate_bundle
     inferred=candidate_bundle(c,x,publisher_key) if c is not None else x.get("bundle","")
-    target=st.text_input("App ID or company (verify identity before outreach)",value=inferred or x.get("company",""),max_chars=250,key="scout_research_target_"+key)
+    def reset_poc_verification():
+        # Verification must apply to the current contact fields and target;
+        # editing any one of them invalidates the earlier confirmation.
+        st.session_state["scout_poc_verified_"+key]=False
+    target=st.text_input("App ID or company (verify identity before outreach)",value=inferred or x.get("company",""),max_chars=250,key="scout_research_target_"+key,on_change=reset_poc_verification)
     if c is not None and (feed.prospect_hold(c,company=target,bundle=target,domain=target) or feed.prospect_hold(c,x.get("company",""),x.get("bundle",""))):
         st.info("Already contacted / on hold — verify owner and timing. No draft.")
         return
@@ -373,9 +377,9 @@ def render_research(st,x,key,c=None):
     # DAU or date. Aliases for the same exact ID share the same widget key.
     audience_key=key+"_"+hashlib.sha256(exact_target.encode()).hexdigest()[:20]
     with st.expander("Optional verified contact and publisher audience"):
-        poc_name=st.text_input("Contact name",key="scout_poc_name_"+key,max_chars=80)
-        poc_title=st.text_input("Contact role",key="scout_poc_title_"+key,max_chars=120)
-        poc_email=st.text_input("Contact email (optional)",key="scout_poc_email_"+key,max_chars=180)
+        poc_name=st.text_input("Contact name",key="scout_poc_name_"+key,max_chars=80,on_change=reset_poc_verification)
+        poc_title=st.text_input("Contact role",key="scout_poc_title_"+key,max_chars=120,on_change=reset_poc_verification)
+        poc_email=st.text_input("Contact email (optional)",key="scout_poc_email_"+key,max_chars=180,on_change=reset_poc_verification)
         poc_verified=st.checkbox("I verified this person's current role and contact details",key="scout_poc_verified_"+key)
         dau=0;dau_date=None;dau_confirmed=False
         if exact_target:
