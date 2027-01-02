@@ -38,15 +38,20 @@ def target_matches(target,identity):
     if explicit.startswith("ios:"):return ident.isdigit() and explicit[4:]==identity.get("bundle_id")
     return explicit==ident
 
+AUTHORIZATION_KINDS={"New exact app-domain authorization","New publisher-domain authorization","New direct app-ads authorization"}
+
 def authorization_host(card):
     """Domain-level seller/app-ads evidence is not portable to another domain."""
-    if card.get("kind") not in {"New publisher-domain authorization","New direct app-ads authorization"} or (card.get("kind")=="New direct app-ads authorization" and card.get("store")):return ""
-    u=urlsplit(card.get("source") or "")
-    return (u.hostname or "") if u.scheme=="https" and u.path=="/app-ads.txt" else ""
+    if card.get("kind") not in AUTHORIZATION_KINDS:return ""
+    try:
+        u=urlsplit(card.get("source") or "")
+        if u.scheme!="https" or u.path!="/app-ads.txt" or u.username or u.password or u.port is not None or u.query or u.fragment:return ""
+        return u.hostname or ""
+    except (ValueError,TypeError,AttributeError):return ""
 
 def scope_matches(card,identity):
     domain=authorization_host(card)
-    if not domain:return True
+    if not domain:return card.get("kind") not in AUTHORIZATION_KINDS
     return any(urlsplit(x.get("url") or "").scheme=="https"
                and urlsplit(x.get("url") or "").hostname==domain
                and str(x.get("role","")).lower() in {"developer website","website","developer site","developer"}

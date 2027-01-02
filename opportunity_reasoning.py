@@ -170,6 +170,37 @@ FORMAT_VALIDATION={
     "video":"Keep ad-break frequency and content playback intact; compare net yield and completion.",
 }
 
+
+def historical_metric_scope(option,body):
+    """Recognize only outcome denominators tied to a known selected action.
+    Do not reuse percentages across measures, or treat a share as growth."""
+    angle=option.get("angle","")
+    text=str(body or "")
+    if not option.get("case_exact_app"):return None
+    change=r"(?:increas\w+|uplift|grew|boost\w+|doubl\w+|growth)"
+    if angle=="Historical app-open auction strategy":
+        if re.search(r"app[- ]open (?:ad )?revenue[^.!?]{0,70}"+change+"|"+change+r"[^.!?]{0,70}app[- ]open (?:ad )?revenue",text,re.I):
+            return "app-open format revenue"
+    if angle=="Historical rewarded connectivity access":
+        if re.search(r"(?:overall|total) revenue[^.!?]{0,70}"+change+"|"+change+r"[^.!?]{0,70}(?:overall|total) revenue",text,re.I):
+            return "overall revenue"
+    if angle in {"Historical adaptive banner rollout","Historical responsive banner geometry"}:
+        if re.search(r"banner (?:ad )?(?:revenue|eCPMs?)[^.!?]{0,70}"+change+"|"+change+r"[^.!?]{0,70}banner (?:ad )?(?:revenue|eCPMs?)",text,re.I):
+            return "banner-format revenue or eCPM"
+    return None
+
+
+def format_economics_reason(selected, alternative, selected_format, alt_format):
+    scopes=(selected.get("historical_metric_scope"),alternative.get("historical_metric_scope"))
+    if all(scopes) and scopes[0]!=scopes[1]:
+        reason=f"Historical outcomes describe {scopes[0]} versus {scopes[1]}; different denominators prevent a numerical comparison or addition. "
+    else:reason=""
+    if selected_format=="rewarded-interstitial" and alt_format=="app-open":
+        reason+="Start with the documented voluntary service benefit rather than risk delaying connection at launch. App-open is a separate bidder-competition hypothesis if it is still active and current connection latency permits it. Compare both on net revenue per assigned eligible user, after reward costs and without changing ad frequency. "
+    elif selected_format=="app-open" and alt_format=="rewarded-interstitial":
+        reason+="Start with additional competition on the documented existing loading-screen unit only if it does not delay connection; the reward path is an alternative with a separate service-delivery cost. Compare both on net revenue per assigned eligible user after reward cost at unchanged frequency. "
+    return reason
+
 def compare_opportunities(options, selected):
     """Compare distinct testable levers and state what evidence would change the decision.
 
@@ -207,7 +238,7 @@ def compare_opportunities(options, selected):
         elif evidence.startswith("Previously read") and not chosen_evidence.startswith("Previously read"):
             reason="This alternative relies on an older read that was not refreshed; verify it before prioritizing."
         elif format_comparison:
-            reason="The app has two documented historical format strategies, so this is a distinct test rather than more of the same demand. Confirm both placements remain eligible; the historical outcomes use potentially different denominators and cannot be added or interpreted as comparable uplift. "+FORMAT_VALIDATION[selected_format]+" For the alternative: "+FORMAT_VALIDATION[alt_format]
+            reason="The app has two documented historical format strategies, so this is a distinct test rather than more of the same demand. Confirm both placements remain eligible; the historical outcomes use potentially different denominators and cannot be added or interpreted as comparable uplift. "+format_economics_reason(selected,item,selected_format,alt_format)+FORMAT_VALIDATION[selected_format]+" For the alternative: "+FORMAT_VALIDATION[alt_format]
         elif item.get("case_exact_app") and selected.get("case_exact_app"):
             reason="Both refer to documented historical app evidence; compare the chosen experiment first, without assuming either setup is still live."
         elif selected.get("level")=="qualification":

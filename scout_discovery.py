@@ -1,7 +1,7 @@
 """Bounded, source-backed app discovery through the sole Scout Net."""
 import re, json, html, hashlib, email.utils, http.client
 from urllib.parse import urlsplit,parse_qs
-from datetime import datetime
+from datetime import datetime, date
 from html.parser import HTMLParser
 import xml.etree.ElementTree as ET
 
@@ -51,26 +51,77 @@ class Body(HTMLParser):
         return (" ".join(self.main_text if self.has_main else self.text),
                 self.main_links if self.has_main else self.links)
 
-def scoped_signal(text,app):
+def app_pattern(app):
+    # Do not treat a named sequel/edition or longer branded title as the
+    # base product. The exact listing link alone does not resolve this.
+    title=re.escape(" ".join(str(app).split()))
+    return r"(?<!\w)"+title+r"(?!\w|\s*(?:[-:–—]\s*)?(?:[0-9]+|ii|iii|iv|pro|lite|premium|plus|sequel|remastered|classic|anniversary|edition)\b)"
+
+# A publication can be recent while the event it discusses is historical.
+HISTORICAL=r"\b(?:previously|formerly|historically|years? ago|back in|at launch|since launch|last year|prior year|previous year|last fiscal year|past calendar year|last calendar year|in its first year)\b"
+
+# Explicit, complete calendar dates can remain fresh across New Year's Day.
+# Do not accept ambiguous numeric locale dates, year-only references to prior
+# years, or an event later than publication. All explicit dates must fit the
+# same recency window: a recent report about old growth is still old.
+MONTHS = r"Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?"
+EXACT_DATE = re.compile(
+    rf"(?<![\w/-])(?:"
+    rf"(?P<iy>20[0-9]{{2}})-(?P<im>[0-9]{{2}})-(?P<id>[0-9]{{2}})"
+    rf"|(?P<month>{MONTHS})\.?\s+(?P<md>[0-9]{{1,2}})(?:st|nd|rd|th)?,?\s+(?P<my>20[0-9]{{2}})"
+    rf"|(?P<dm>[0-9]{{1,2}})(?:st|nd|rd|th)?\s+(?P<month2>{MONTHS})\.?[,]?\s+(?P<dy>20[0-9]{{2}})"
+    rf")(?![\w/-])", re.I)
+
+def explicit_event_dates(text):
+    for match in EXACT_DATE.finditer(text):
+        if match["iy"]:
+            yield date(int(match["iy"]),int(match["im"]),int(match["id"]))
+        else:
+            month=(match["month"] or match["month2"])[:3].lower()
+            number="jan feb mar apr may jun jul aug sep oct nov dec".split().index(month)+1
+            yield date(int(match["my"] or match["dy"]),number,int(match["md"] or match["dm"]))
+
+def fresh_event_dates(text, day, as_of=None):
+    if not day:return True
+    try:
+        published=date.fromisoformat(day[:10])
+        checked=date.fromisoformat((as_of or day)[:10])
+        for event in explicit_event_dates(text):
+            if event>published or not 0<=(checked-event).days<=30:return False
+        remainder=EXACT_DATE.sub("",text)
+        # Unsupported date formats are held instead of guessing month/day.
+        if re.search(r"\b(?:[0-9]{1,2}[/.-][0-9]{1,2}[/.-]20[0-9]{2}|20[0-9]{2}[/.-][0-9]{1,2}[/.-][0-9]{1,2})\b",remainder):return False
+        return not any(int(y)!=published.year for y in re.findall(r"\b20[0-9]{2}\b",remainder))
+    except (TypeError, ValueError):return False
+
+def scoped_details(text,app,day="",as_of=None):
     # A random store link and an unrelated growth/funding headline are
     # insufficient: the event wording and exact app must be locally bound.
     # Never promote prospective, negated, or comparison-only claims.
-    name=re.escape(" ".join(str(app).split()))
-    for sentence in re.split(r"[.!?]\s+|[\r\n]+",str(text)):
+    name=app_pattern(app)
+    association=""; dates=[]
+    for sentence in re.split(r"[.!?](?=\s+[A-Z]|$)|[\r\n]+",str(text)):
         sentence=" ".join(sentence.split())
-        m=re.search(r"(?<!\w)"+name+r"(?!\w)",sentence,re.I)
-        if not m:continue
+        m=re.search(name,sentence,re.I)
+        if not m or re.search(HISTORICAL,sentence,re.I):continue
+        if not fresh_event_dates(sentence,day,as_of):continue
         for signal in SIGNAL.finditer(sentence):
             lo=min(m.start(),signal.start());hi=max(m.end(),signal.end())
             if hi-lo>180:continue
             if re.search(r"\b(?:will|plans? to|hopes? to|aims? to|could|might|not|never|unrelated|similar (?:app|game)|for example|competitors?|rivals?|versus|compared (?:with|to))\b",sentence,re.I):continue
-            return signal.group(0).lower()
-    return ""
+            association=association or signal.group(0).lower()
+            if day:dates.extend(explicit_event_dates(sentence))
+            break
+    # Earliest accepted explicit date is the conservative limit for this card.
+    return association,min(dates).isoformat() if dates else ""
 
-def discovery_event(text,app,day):
+def scoped_signal(text,app,day="",as_of=None):
+    return scoped_details(text,app,day,as_of)[0]
+
+def discovery_event(text,app,day,as_of=None):
     """Classify narrowly evidenced, app-scoped article events without
     inferring DAU, ad revenue, present setup or fresh adoption from them."""
-    name=r"(?<!\w)"+re.escape(" ".join(str(app).split()))+r"(?!\w)"
+    name=app_pattern(app)
     neg=r"\b(?:will|plans? to|hopes? to|aims? to|could|might|not|never|similar (?:app|game)|competitors?|rivals?|versus|compared (?:with|to)|target|forecast|expected|projected|previously|formerly|years? ago|back in|at launch|since launch|historically)\b"
     metric=r"(?:monthly active users|daily active users|active users|MAU|DAU|downloads|installs)"
     verb=r"(?:grew|increased|rose|jumped|surged|expanded)"
@@ -78,10 +129,9 @@ def discovery_event(text,app,day):
     dated_growth=False; launch=False
     for raw in re.split(r"[.!?](?=\s+[A-Z]|$)|[\r\n]+",str(text)):
         line=" ".join(raw.split())
-        if not re.search(name,line,re.I) or re.search(neg,line,re.I):continue
+        if not re.search(name,line,re.I) or re.search(neg,line,re.I) or re.search(HISTORICAL,line,re.I):continue
         # Recent source date does not make an explicitly older event recent.
-        years=re.findall(r"\b20[0-9]{2}\b",line)
-        if any(y!=day[:4] for y in years):continue
+        if not fresh_event_dates(line,day,as_of):continue
         # App itself must own the metric and change; avoid passing on
         # another app's or portfolio-wide metric merely in the same sentence.
         growth=rf"{name}(?:['’]s)?\s+(?:reported\s+|saw\s+)?{metric}\s+(?:have\s+|has\s+)?{verb}\s+(?:by\s+)?{percent}(?![\w.])"
@@ -218,15 +268,15 @@ def check(c,net,watch,clock,feed,core):
                 result["failed"].append(link);stop=True;break
             checked.add(ident)
             if not i or feed.prospect_hold(c,i.get("publisher",""),ident):continue
-            association=scoped_signal(text,i["app"])
+            association,event_date=scoped_details(text,i["app"],day,core.now()[:10])
             if not association:continue
             try:feed.add_app(c,i,ident)
             except ValueError:pass
-            discovery=discovery_event(text,i["app"],day)
+            discovery=discovery_event(text,i["app"],day,core.now()[:10])
             stronger={"reported_numeric_growth":"Dated article reports an explicit relative increase in this app’s users/downloads/installs; not verified DAU or ad traffic.",
                       "reported_launch":"Dated article reports this app launched; not independent proof of launch date or audience."}.get(discovery)
             reason=stronger or f"Article associates {i['app']} with {association} language."
-            added.append(feed.make_card("Verified app discovery","Reviewed public source",i["publisher"],link,feed.stamp(clock),app=i["app"],bundle=ident,store=i["source"],event=day,publication_date=day,programmatic_evidence=i.get("ad_evidence") or i["source"],discovery_event=discovery,
+            added.append(feed.make_card("Verified app discovery","Reviewed public source",i["publisher"],link,feed.stamp(clock),app=i["app"],bundle=ident,store=i["source"],event=day,publication_date=day,signal_event_date=event_date,programmatic_evidence=i.get("ad_evidence") or i["source"],discovery_event=discovery,
                 reason=reason+" Exact store advertising evidence. Verify the commercial opportunity, DAU and traffic GEO before outreach.",qualification="Research candidate"))
         if set(identities)<=checked:
             seen.add(link);progress.pop(digest,None)

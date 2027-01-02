@@ -37,11 +37,13 @@ class RegisteredChoices(unittest.TestCase):
         self.assertEqual(set(auto.registered_choices(self.c,seller(),tab.publisher_key)),{self.one})
         self.assertEqual(auto.candidate_bundle(self.c,seller(),tab.publisher_key),self.one)
     def test_domain_scope_must_be_reconfirmed_in_refreshed_listing(self):
-        for x in (seller(),seller("New direct app-ads authorization")):
+        for x in (seller(),seller("New direct app-ads authorization"),dict(seller("New exact app-domain authorization"),bundle=self.one,store=report(self.one)["identity"]["source"]),dict(seller("New direct app-ads authorization"),bundle=self.one,store=report(self.one)["identity"]["source"])):
             self.assertTrue(audience(report(self.one),x)["qualified"])
             self.assertFalse(audience(report(self.two,"other.example.org"),x)["qualified"])
             self.assertFalse(audience(report(self.one,"other.example.org"),dict(x,bundle=self.one))["qualified"])
             r=report(self.one);r["identity"]["website_links"][0]["role"]="privacy policy"
+            self.assertFalse(audience(r,x)["qualified"])
+            r["identity"]["website_links"]=[]
             self.assertFalse(audience(r,x)["qualified"])
     def test_paid_ad_plan_is_exact_store_inventory_not_preview_or_sibling(self):
         from revenue_model import paid_ad_plan

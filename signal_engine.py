@@ -7,7 +7,7 @@ from datetime import date
 from email.utils import parsedate_to_datetime
 import threading
 from pitch import ranked_suggest, clean, implemented_format_evidence
-from case_actions import action_candidates, publisher_title_collision, portfolio_metric_scope, footnote_banner_scope, explicit_shared_brand_portfolio
+from case_actions import scoped_revenue_route, anonymous_or_cross_channel_case, board_game_store_alias, app_channel_scope, action_candidates, publisher_title_collision, portfolio_metric_scope, footnote_banner_scope, explicit_shared_brand_portfolio, controlled_nonpayer_rollout, sdk_performance_migration, controlled_predicted_segmentation
 from opportunity_reasoning import historical_supplier_constraint
 from appgoblin import signals
 from store_disclosure import store_badges, merge_ad_disclosure
@@ -247,6 +247,59 @@ def research_aliases(app,publisher):
         company=descriptive[2]
     return app or publisher,company.strip(" ,.") or publisher
 
+def official_localized_alias(row, identity, ident):
+    """Use a read exact store's own product description and legal owner only.
+    Never translate a bundle/domain or use a related app, preview or review.
+    """
+    if row.get("read_mode") not in {"page text","article extract"}:return {}
+    u=urlsplit(row.get("url",""))
+    if u.scheme!="https" or u.netloc!="play.google.com" or u.path!="/store/apps/details" or parse_qs(u.query).get("id")!=[ident]:return {}
+    body=row.get("_text","")
+    # Heading content can have a localized title even when the English
+    # description and developer section provide a Roman-alphabet identity.
+    sections=re.split(r"(?im)^\s*#{0,6}\s*About this (?:app|game)\s*$",body,maxsplit=1)
+    primary=re.split(r"(?im)^\s*#{0,6}\s*(?:Ratings and reviews|Data safety|App support|About the developer|More by|Similar apps|Similar games)\s*$",sections[1],maxsplit=1)[0] if len(sections)==2 else ""
+    if not primary:return {}
+    owner=re.search(r"(?im)^\s*#{0,6}\s*About the developer\s*\n\s*(?:\[)?([A-Z][A-Za-z0-9 &.,'-]{4,100})(?:\]\(https://[^)]+\))?\s*$",body)
+    alias=re.search(r"(?m)^\s*(?:\*\*)?([A-Z][A-Za-z0-9 &'-]{5,60})(?:\*\*)? (?:is (?:a|an|the)|is your) (?:(?:video|live|streaming|mobile|gaming|puzzle|music|weather|news|social|entertainment|communication|productivity|utility|free|official) ){1,4}(?:app|application)\b",primary[:1200])
+    if not owner or not alias or not re.search(r"(?i)\b(?:ltd|limited|inc|corp|llc)\b",owner[1]):return {}
+    return dict(store_legal_owner=owner[1].strip(),store_self_name=alias[1].strip(),store_legal_source=identity["source"])
+
+
+def localized_discovery_queries(identity):
+    label=identity.get("store_self_name","");owner=identity.get("store_legal_owner","")
+    if label and owner and identity.get("store_legal_source")==identity.get("source"):
+        _,short_owner=research_aliases("",owner)
+        _,short_owner=research_aliases("",short_owner)
+        # Exact printed self-name and legal owner first, before generic queries.
+        return [f'"{label}" "{short_owner}" in-app ad monetization case study',
+                f'"{short_owner}" in-app mediation SDK brand demand case study']
+    # If the returned exact store is still local-script, its visible links
+    # provide search hints even when the English name was not returned.
+    # These hints are NEVER evidence that a Latin article names the same app.
+    if not re.search(r"[^\x00-\x7f]",identity.get("app","")+identity.get("publisher","")):
+        return []
+    src=urlsplit(identity.get("source",""))
+    if src.netloc!="play.google.com" or parse_qs(src.query).get("id")!=[identity.get("store_id")]:return []
+    hints=[]
+    for link in identity.get("website_links",[]):
+        host=(urlsplit(link.get("url","")).hostname or "").removeprefix("www.")
+        root=host.split(".")[0]
+        if link.get("role") in {"website","privacy"} and re.fullmatch(r"[a-z][a-z0-9-]{4,35}",root) and root not in hints and root not in {"privacy","support","google","apple","facebook"}:
+            hints.append(root)
+    return [f'"{hint}" in-app mediation SDK brand demand case study' for hint in hints[:2]]
+
+
+def web_acquisition_scope(body):
+    """Web-to-app conversions are not publisher-side ad yield or app MAU."""
+    s=str(body or "")
+    web_conversion=(re.search(r"\b(?:web[- ]to[- ]app|from (?:the )?(?:web(?:site)?|browser) to (?:the )?app|website visitors?[^.!?]{0,80}app downloads?)\b",s,re.I)
+        and re.search(r"\b(?:download(?:s| goal)?|installs?|conversion(?:s| rate)?)\b",s,re.I))
+    seller=(re.search(r"\b(?:in[- ]app|native app)\b[^.!?]{0,120}\b(?:ad revenue|eCPM|ad mediation|bidding)\b",s,re.I)
+        and re.search(r"\b(?:integrated|implemented|added|adopted|tested|rolled out)\b[^.!?]{0,120}\b(?:ad mediation|SDK|bidding|ad networks?)\b",s,re.I))
+    return bool(web_conversion and not seller)
+
+
 def case_matches_app_descriptor(app, title, body, ident=""):
     """Short branded titles need an independent app-specific cue.
     Brand alone is insufficient where one publisher has several products.
@@ -276,9 +329,21 @@ def partner_named_app_case(identity,title,body,ident=""):
     _,company=research_aliases("",identity.get("publisher",""))
     owner=clean(company)
     heading=clean(title); content=clean(body)
+    # A shortened publisher heading may introduce an exact, measured,
+    # tenure-gated rewarded experiment. Require the full store owner in
+    # article, distinctive heading token and generic marketing suffix only.
+    brand, sep, suffix = str(identity.get("app","")).partition(":")
+    if (sep and re.fullmatch(r"(?:puzzles?|story|adventure|game|and|&|\s)+",suffix,re.I)
+        and len(owner.split()[0] if owner.split() else "")>=6
+        and f" {owner} " in f" {content} "
+        and f" {owner.split()[0]} " in f" {heading} "
+        and controlled_nonpayer_rollout(body,brand)):
+        return True
     if len(owner.replace(" ",""))<5 or f" {owner} " not in f" {heading} " or f" {owner} " not in f" {content} ":
         return False
     if len(app)<7:return False
+    if sdk_performance_migration(body,identity.get("app","")) or controlled_predicted_segmentation(body,identity.get("app","")):
+        return True
     # A store label may include a leading article omitted in an owner-titled
     # case. Require its exact inline package link and explicitly named
     # seller-side intervention, not another game merely listed in the intro.
@@ -297,10 +362,17 @@ def partner_named_app_case(identity,title,body,ident=""):
         if linked and not re.search(r"\b"+re.escape(short)+r"\s+(?:2|ii|sequel|pro|lite|premium)\b",heading+" "+content):
             for sentence in re.split(r"(?<=[.!?])\s+|[\r\n]+",body):
                 q=clean(sentence)
-                if (scoped.search(q) and re.search(r"\b(?:integrated|introduced|launched|rolled out|implemented)\b",q)
+                if (scoped.search(q) and re.search(r"\b(?:integrated|introduced|launched|launching|rolled out|implemented)\b",q)
                         and re.search(r"\brewarded (?:video )?ads?\b",q)
                         and not re.search(r"\b(?:plans?|planned|would|could|might|will|not|never|another app|different app)\b",q)):
                     return True
+    board_alias=board_game_store_alias(identity.get("app",""))
+    if board_alias!=identity.get("app",""):
+        b=clean(board_alias)
+        if not re.search(r"\b"+re.escape(b)+r"\s+(?:2|ii|sequel|pro|lite|premium)\b",heading+" "+content):
+            if any(re.search(r"\b"+re.escape(b)+r"\b",clean(c)) and re.search(r"\bboard game\b",clean(c))
+                   for c in re.split(r"(?<=[.!?])\s+|[\r\n]+",body)):
+                return True
     # Storefront marketing titles can append a category after a colon. A
     # trusted owner-titled case must explicitly name the branded title and
     # describe the same category in the same sentence. No brand-only match.
@@ -501,9 +573,10 @@ def co_branded_app_case(identity,title,body):
 def partner_queries(app,publisher):
     app,company=research_aliases(app,publisher)
     # Separate partner hosts rather than an OR query with mixed business goals.
-    return [f'"{app}" "{company}" ad monetization case study',
+    return [f'"{app}" "rewarded ads" site:admob.google.com/home/resources/',
+            f'"{app}" "{company}" ad monetization case study',
             f'("{app}" OR "{company}") (rewarded ads OR ARPDAU OR IAP) site:unity.com',
-            f'"{app}" ad revenue mediation case study site:admob.google.com',
+            f'("{app}" OR "{company}") (ad revenue OR mediation OR "SDK" OR stability) case study site:admob.google.com',
             f'"{company}" (ad monetization OR rewarded ads OR mediation OR ad revenue) case study portfolio',
             f'"{app}" (header bidding OR waterfall OR bidder pool) monetization partner case study']
 
@@ -610,19 +683,28 @@ def store_signals(text):
     if len(sections)==1:
         sections=re.split(r"\bWhat[’']?s new\b\s*[:–-]\s*",text,maxsplit=1,flags=re.I)
     notes=re.split(r"\n\s*(?:#{1,6}\s+|App support|Data safety|About the developer|More by|Similar games|Flag as inappropriate)",sections[1],maxsplit=1,flags=re.I)[0][:600] if len(sections)==2 else ""
+    # A bakery/restaurant is often the decorative setting of a puzzle.
+    # Cooking and serving must be documented player actions, with timing
+    # explicit before calling it timed. Generic levels/customers are not proof.
+    puzzle_mechanics=bool(re.search(r"\b(?:match[- ]?3|match three|match (?:three|3) (?:tiles|pieces|items)|swap (?:tiles|pieces|items)|solve (?:the |fun |challenging )?puzzles)\b",main,re.I))
+    serving_actions=bool(re.search(r"\b(?:serve (?:hungry |waiting |your )?customers?|serving (?:hungry |waiting |your )?customers?|fulfil[l]? (?:customer |food )?orders?|prepare (?:and serve )?(?:meals?|dishes?|food|orders?)|cook (?:and serve|dishes?|meals?|food))\b",main,re.I))
+    cooking_timed=bool(serving_actions and re.search(r"\b(?:time management|before orders? expire|before (?:the )?timer|against the clock|timed (?:orders?|cooking|serving)|time limits?|countdown)\b",main,re.I))
     features={
         "child_directed":child_audience_disclosed(text),
+        "gameplay_identity":bool(re.search(r"\b(?:role[- ]playing game|RPG|MMORPG|match[- ]?3 puzzle game|strategy board game|endless runner)\b",main,re.I)
+            and re.search(r"\b(?:players?|monsters?|dungeons?|quests?|battle|gameplay|levels?|puzzles?|opponents?)\b",main,re.I)) or bool(re.search(r"(?im)^\s*#{0,6}\s*About this game\s*$",review_part[0])),
         "financial_transactions":bool(re.search(r"\b(?:digital bank|e.wallet|wallet|banking|savings?|credit cards?|financial services|payments?)\b",main,re.I) and re.search(r"\b(?:pay(?:ing)? bills?|send money|transfer(?:s|ring)? money|account balances?|QR (?:codes?|payments?)|transaction(?:s)?|deposit funds)\b",main,re.I)),
         "walking_rewards":bool(re.search(r"\b(?:step counter|walking|steps?)\b",main,re.I) and re.search(r"\b(?:rewards?|earn|gift cards?|cash|points?)\b",main,re.I)),
         "editorial_feed":bool(re.search(r"\b(?:news|headlines?|journalism|articles?|editorial)\b",main,re.I) and re.search(r"\b(?:feed|curat\w+|stories|reading|updates?)\b",main,re.I)),
         "video_entertainment":bool(re.search(r"\b(?:stream(?:s|ing)?|watch|video|TV)\b",main,re.I) and re.search(r"\b(?:movies?|series|shows?|episodes?|channels?|entertainment)\b",main,re.I)),
         "language_learning":bool(re.search(r"\b(?:language learning|learn languages?|learn (?:English|Spanish|French)|vocabulary)\b",main,re.I) and re.search(r"\b(?:lessons?|practice|exercises?|quizzes?)\b",main,re.I)),
         "competitive_matches":bool(re.search(r"\b(?:tournaments?|matches|multiplayer|fight clubs?|leaderboards?)\b",main,re.I) and re.search(r"\b(?:players?|opponents?|competitions?|races?|fighters?)\b",main,re.I)),
-        "level_puzzles":bool(re.search(r"\b(?:puzzles?|puzzle games?|bubble shooter|match[- ]?3|crosswords?)\b",main,re.I) and re.search(r"\b(?:levels?|solve|solving|complete|completing|hints?)\b",main,re.I)),
-        "vehicle_racing":bool(re.search(r"\b(?:racing|rally|driving|parking)\b",main,re.I) and re.search(r"\b(?:cars?|vehicles?|tracks?|races?)\b",main,re.I)),
+        "runner_game":bool(re.search(r"\b(?:endless runner|running game|runner game|run through|running action)\b",main,re.I) and re.search(r"\b(?:jump(?:s|ing)?|slide|sliding|obstacles?|run(?:s|ning)?|collect(?:ing)? (?:coins|items|jellies))\b",main,re.I)),
+        "level_puzzles":puzzle_mechanics or bool(re.search(r"\b(?:puzzles?|puzzle games?|bubble shooter|match[- ]?3|crosswords?)\b",main,re.I) and re.search(r"\b(?:levels?|solve|solving|complete|completing|hints?)\b",main,re.I)),
+        "vehicle_racing":bool(re.search(r"\b(?:racing|rally|driving|parking)\b",main,re.I) and re.search(r"\b(?:cars?|vehicles?|trucks?|motorbikes?|motorcycles?|racecars?|karts?|race tracks?|parking lots?)\b",main,re.I)),
         "battle_progression":bool(re.search(r"\b(?:battles|battling|fight(?:s|ing)?|combat|battle against|battle enemies|battle opponents)\b",main,re.I) and re.search(r"\b(?:armor|armour|equipment|potions?|gear|weapon upgrades?)\b",main,re.I)),
         "survival_defence":bool(re.search(r"\b(?:survive|survival|dawn|night)\b",main,re.I) and re.search(r"\b(?:tower.defen[cs]e|defen[cs]e|defend|monster|devil|room|attack)\w*\b",main,re.I)),
-        "driving_missions":bool(re.search(r"\b(?:car|truck|bike|vehicle|driving|racing)\b",main,re.I)
+        "driving_missions":bool(re.search(r"\b(?:cars?|trucks?|motorbikes?|motorcycles?|vehicles?|racecars?|karts?|parking lots?|drive (?:a|your|the) (?:car|truck|vehicle))\b",main,re.I)
                               and re.search(r"\b(?:missions?|stunts?|free.roam|open.world)\b",main,re.I)),
         "merge_puzzles":bool(re.search(r"\b(?:merge|merging)\b",main,re.I) and re.search(r"\b(?:puzzles?|story|levels?|items?)\b",main,re.I)),
         "performance_update":bool(re.search(r"\b(?:improv\w*|optim[izs]\w*|enhanc\w*)\b.{0,40}\b(?:performance|stability|low.end devices)\b|\b(?:performance|stability)\b.{0,40}\b(?:improv\w*|optim[izs]\w*)\b",notes,re.I|re.S)),
@@ -642,7 +724,8 @@ def store_signals(text):
         "vpn_connection":bool(re.search(r"\b(?:VPN|virtual private network)\b",main,re.I) and re.search(r"\b(?:connect|connection|privacy|proxy|bandwidth)\w*\b",main,re.I)),
         "call_identity":bool(re.search(r"\b(?:caller ID|caller identification|spam calls?|call blocking)\b",main,re.I) and re.search(r"\b(?:calls?|phone|dialer)\b",main,re.I)),
         "image_makeover":bool(re.search(r"\b(?:makeup|makeover|face swap|face editing|beauty filter|virtual makeup)\b",main,re.I) and re.search(r"\b(?:AI|virtual|photo|image|face|try.on)\b",main,re.I)),
-        "timed_cooking_game":bool(re.search(r"\b(?:cook|cooking|chef|restaurant|food truck)\b",main,re.I) and re.search(r"\b(?:orders?|serve|serving|time management|timed|customers?|levels?)\b",main,re.I)),
+        "timed_cooking_game":cooking_timed,
+        "cooking_game":serving_actions and not puzzle_mechanics and not cooking_timed,
         "photo_sharing":bool(re.search(r"\b(?:photo[- ]sharing|share photos?|send pictures?|send photos?)\b",main,re.I) and re.search(r"\b(?:friends?|family|home screen|widget|feed|messages?)\b",main,re.I)),
         "photo_tools":bool(re.search(r"\b(?:photos?|images?|gallery|camera)\b",main,re.I) and re.search(r"\b(?:edit|editing|retouch|filters?|photo enhancer|organize|organise|recover)\w*\b",main,re.I)),
         "health_tracking":bool(re.search(r"\b(?:health|fitness|wellness|pregnancy|period tracking|medical|nutrition|calorie)\b",main,re.I) and re.search(r"\b(?:tracker|tracking|log|monitor|record|daily)\w*\b",main,re.I)),
@@ -816,7 +899,7 @@ class Desk:
                 exact_url=(out["identity"] or {}).get("source") if is_ios else f"https://play.google.com/store/apps/details?id={ident}&hl=en"
                 if not exact_url:exact_url=f"https://apps.apple.com/us/app/id{ident}"
                 try:
-                    direct_rows=source_rows(client.fetch(exact_url,"Open the exact official store listing. Preserve actual markdown link anchors and URLs for Website, Developer Website, App Support, Privacy Policy and linked developer account. Include exact app name, developer, ad/IAP disclosures, explicit child-directed target audience or Play Families policy badge and product description, formats and release notes. Preserve the primary Ratings and reviews section only when dated ad-related feedback and the exact publisher response label are visible (ad sound, dismissal, frequency, delivery or creative quality). Omit reviewer names and unrelated personal data."),article=True)
+                    direct_rows=source_rows(client.fetch(exact_url,"Open the exact official store listing. Preserve actual markdown link anchors and URLs for Website, Developer Website, App Support, Privacy Policy and linked developer account. Include exact app name, developer, actual English self-name in the primary product description if printed and About the developer legal name as separate headings, ad/IAP disclosures, explicit child-directed target audience or Play Families policy badge and product description, formats and release notes. Preserve the primary Ratings and reviews section only when dated ad-related feedback and the exact publisher response label are visible (ad sound, dismissal, frequency, delivery or creative quality). Omit reviewer names and unrelated personal data."),article=True)
                     candidate=exact_listing(direct_rows,ident)
                     direct_verified=candidate
                     if candidate and not out["identity"]:out["identity"]=candidate
@@ -868,14 +951,7 @@ class Desk:
                         out["identity"].update(merge_ad_disclosure(out["identity"],{"ads_disclosed":store_badges(row["_text"])["ads_disclosed"],"store_read_mode":row.get("read_mode","search preview")}))
                         out["identity"].setdefault("product_features",{})["child_directed"]=bool(out["identity"].get("product_features",{}).get("child_directed") or flags.get("product_features",{}).get("child_directed"))
                         if not is_ios and row.get("read_mode") in {"page text","article extract"}:
-                            # Only the exact official listing's own description and
-                            # legal developer section can establish a localized alias.
-                            legal=re.search(r"(?im)^\s*#{0,6}\s*About the developer\s*\n\s*([A-Z][A-Za-z0-9 &.,'-]{4,100})\s*$",row["_text"])
-                            about=re.split(r"(?im)^\s*#{0,6}\s*About this (?:app|game)\s*$",row["_text"],maxsplit=1)
-                            primary=re.split(r"(?im)^\s*#{0,6}\s*(?:Ratings and reviews|Data safety|App support|About the developer|More by|Similar apps|Similar games)\s*$",about[1],maxsplit=1)[0] if len(about)==2 else ""
-                            alias=re.search(r"(?m)^\s*([A-Z][A-Za-z0-9 &'-]{5,60}) is a (?:video|live streaming|mobile|gaming|puzzle|music|weather|news) app\b",primary[:1200])
-                            if legal and alias and re.search(r"(?i)\b(?:ltd|limited|inc|corp|llc)\b",legal[1]):
-                                out["identity"].update(store_legal_owner=legal[1].strip(),store_self_name=alias[1].strip(),store_legal_source=out["identity"]["source"])
+                            out["identity"].update(official_localized_alias(row,out["identity"],ident))
                             out["identity"]["review_ad_evidence"]=merge_review_evidence(out["identity"].get("review_ad_evidence"),review_evidence(row["_text"],out["identity"]["publisher"],row["url"]))
             ag_metrics=((out.get("appgoblin") or {}).get("summaries",{}).get("summary",{}).get("metrics",{}))
             ag_mau=ag_metrics.get("Estimated monthly active users")
@@ -1008,10 +1084,22 @@ class Desk:
                 try:
                     out["searches"]+=1
                     localized=out.get("identity") or {}
+                    # The current legal owner can differ from an older partner
+                    # case's brand. A short title stem is a discovery-only alias
+                    # if both package and official website label independently
+                    # contain it; the subsequent article must still verify scope.
+                    words=clean(localized.get("app","")).split()
+                    if words and 3<=len(words[0])<=12 and ("case" in o or "monetization" in o):
+                        stem=words[0]
+                        labels=[(urlsplit(x.get("url","")).hostname or "").removeprefix("www.").split(".")[0] for x in localized.get("website_links",[]) if x.get("role")=="website"]
+                        parts=localized.get("store_id","").lower().split(".")
+                        if stem in parts and any(label in {stem,stem+"app",stem+"apps"} for label in labels):
+                            queries=[f'"{stem}" "rewarded ads" site:admob.google.com/home/resources/']+list(queries)
+
                     # Search using the official self-name/legal label without
                     # treating it as independent exact case attribution.
-                    if localized.get("store_self_name") and localized.get("store_legal_owner") and ("case" in o or "monetization" in o):
-                        queries=list(queries)+[f'"{localized["store_self_name"]}" ad monetization case study',f'"{localized["store_legal_owner"]}" ad yield brand demand']
+                    if "case" in o or "monetization" in o:
+                        queries=localized_discovery_queries(localized)+list(queries)
                     return source_rows(client.search(objective, list(dict.fromkeys(queries))))
                 except RuntimeError as err:
                     out["errors"].append(str(err))
@@ -1102,6 +1190,17 @@ class Desk:
                             if len(out["evidence"])>=8:
                                 break
                             continue
+                    guarded_scope=anonymous_or_cross_channel_case(dict(title=row["title"],source=row["url"],partner_case=bool(key and host_matches(urlsplit(key).hostname,PARTNER_HOSTS)),read_mode=row["read_mode"],_text=row["_text"]),out.get("identity") or {}) if verified else None
+                    if guarded_scope:
+                        out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],
+                            "kind":"Anonymous partner case; target publisher not documented" if guarded_scope=="anonymous" else "Historical cross-channel wrapper consolidation; app outcome unverified",
+                            "scope":name,"exact_app":False,"monetization":False,"acquisition":False,"context_only":True,
+                            "partner_case":True,"read_mode":row["read_mode"],"_text":row["_text"]})
+                        if len(out["evidence"])>=8:break
+                        continue
+                    if web_acquisition_scope(row["_text"]) and out.get("identity") and (exact_app or PACKAGE.fullmatch(ident) and re.search(r"(?<![\w.])"+re.escape(ident)+r"(?![\w]|\.[\w])",row["_text"])):
+                        out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],"kind":"Web-to-app conversion context; not app audience or ad yield","scope":name,"exact_app":False,"monetization":False,"acquisition":False,"context_only":True,"read_mode":row["read_mode"],"_text":row["_text"]})
+                        continue
                     footnote_scope=footnote_banner_scope(dict(title=row["title"],source=row["url"],
                         partner_case=bool(key and host_matches(urlsplit(key).hostname,PARTNER_HOSTS)),read_mode=row["read_mode"],_text=row["_text"]),out["identity"] or {}) if verified else None
                     if footnote_scope:
@@ -1236,8 +1335,18 @@ class Desk:
                                 break
                             continue
                     compact_case=bool(verified and host_matches(host,PARTNER_HOSTS) and (exact_store_brand_case(out["identity"] or {},row["title"],row["_text"],ident) or partner_named_app_case(out["identity"] or {},row["title"],row["_text"],ident)))
+                    # Publisher-headed segmentation cases can summarize results
+                    # before mentioning the exact title in the article. Queue
+                    # a bounded read, but never promote a snippet as evidence.
+                    segmentation_lead=bool(not verified and host_matches(host,PARTNER_HOSTS)
+                        and len(owner_alias)>=6 and f" {owner_alias} " in f" {title_words} "
+                        and len(alias)>=7 and f" {alias} " in f" {body_words} "
+                        and not re.search(r"\b"+re.escape(alias)+r"\s+(?:2|ii|sequel|pro|lite|premium)\b",body_words)
+                        and re.search(r"\b(?:smart|predictive) segmentation\b",row["title"],re.I)
+                        and re.search(r"\b(?:mediation|rewarded|ads?)\b",row["title"],re.I)
+                        and re.search(r"\b(?:app|ad|overall|total) revenue\b",row["title"],re.I))
                     owner_named_preview=bool(not verified and host_matches(host,PARTNER_HOSTS)
-                        and (partner_named_app_case(out["identity"] or {},row["title"],row["_text"],ident) or linked_case_lead(out["identity"] or {},row["title"],row["_text"])))
+                        and (segmentation_lead or partner_named_app_case(out["identity"] or {},row["title"],row["_text"],ident) or linked_case_lead(out["identity"] or {},row["title"],row["_text"])))
                     if not (exact_name or exact_app or exact_brand or compact_case or owner_named_preview):
                         continue
                     if key and out["identity"]:
@@ -1255,8 +1364,10 @@ class Desk:
                     if title_entity and (first_party or host_matches(host,PARTNER_HOSTS)) and re.search(r"\b(?:ad revenue|ad monetization|ad yield|eCPM|fill rates?|ad demand)\b",row["_text"],re.I):
                         case=True
                     official_resource=bool(host_matches(host,PARTNER_HOSTS) and key and re.search(r"/(?:home/resources|success-stories|case-stud(?:y|ies)|customer-stories)/[^/]+",urlsplit(key).path,re.I))
-                    if verified and official_resource and (compact_case or exact_app) and (hybrid_ad_revenue_outcome(row["_text"]) or mediation_quality_outcome(row["_text"])):
+                    if verified and official_resource and (compact_case or exact_app) and (hybrid_ad_revenue_outcome(row["_text"]) or mediation_quality_outcome(row["_text"]) or controlled_predicted_segmentation(row["_text"],(out["identity"] or {}).get("app",""))):
                         case=True
+                    sdk_performance=bool(verified and official_resource and compact_case and sdk_performance_migration(row["_text"],(out["identity"] or {}).get("app","")))
+                    if sdk_performance:case=True
                     if official_resource and exact_app and re.search(r"\b(?:Ad Revenue|eCPM|ad monetization|banner ad placements?|interstitials?|ad mediation|rewarded ads?)\b",row["_text"],re.I) and re.search(r"\b(?:results|approach|solution|challenge|success story|case study)\b",row["_text"],re.I):
                         case=True
                     case=case or owner_named_preview or owner_ad_case_title or (title_entity and liveops_hint and exact_app) or (title_entity and title_outcome and not rankings) or (
@@ -1268,6 +1379,7 @@ class Desk:
                         continue
                     acquisition=bool(re.search(r"user acquisition|\bROAS\b|cost[ -]per[ -]install|on.device installs|app installs|retargeting|install volume|user growth",row["title"]+" "+row["_text"],re.I))
                     yield_signal=bool(re.search(r"ad revenue|\barpdau\b|ad fill|\becpm\b|in.app ad monetization|\bCPMs?\b|fill rates?|app[- ]open revenue|ad earnings",row["title"]+" "+row["_text"],re.I))
+                    if segmentation_lead:yield_signal=True
                     verified_format_scope=False
                     if verified:
                         # Generic "success story" or marketing copy doesn't document an intervention.
@@ -1286,14 +1398,22 @@ class Desk:
                                           r"banners?|native (?:ads?|video|formats?|MREC)|MREC|app[- ]open|in.app ads?|ad placements?|ad demand|fill rates?)\b",article_body,re.I))
                     if verified and title_entity and (first_party or host_matches(host,PARTNER_HOSTS)):
                         verified_format_scope=verified_format_case_scope(brand,name,row["title"],article_body)
-                        service_case=bool(exact_app and host_matches(host,PARTNER_HOSTS) and any(c[0] in {"Historical rewarded connectivity access","Historical separate rewarded-video auction test"} for c in action_candidates({"source":row["url"],"title":row["title"],"partner_case":True,"exact_app":True,"monetization":True,"read_mode":row["read_mode"],"_text":article_body},(out["identity"] or {}).get("app",name))))
+                        service_case=bool(exact_app and host_matches(host,PARTNER_HOSTS) and any(c[0] in {"Historical rewarded connectivity access","Historical separate rewarded-video auction test","Historical controlled non-payer rewarded rollout","Historical controlled predicted-purchaser segmentation"} for c in action_candidates({"source":row["url"],"title":row["title"],"partner_case":True,"exact_app":True,"monetization":True,"read_mode":row["read_mode"],"_text":article_body},(out["identity"] or {}).get("app",name))))
                         if verified_format_scope or service_case or (exact_app and implemented_format_evidence(article_body)) or ((compact_case or exact_app) and (hybrid_ad_revenue_outcome(article_body) or mediation_quality_outcome(article_body))):
                             yield_signal=True
+                    if sdk_performance:
+                        # Ignore related-resource headlines when assigning a
+                        # revenue outcome; leave truly mixed cases to the
+                        # existing evidence-ranking path.
+                        main_body=re.split(r"(?im)^\s*#{0,6}\s*(?:Related resources|Related case studies|Related stories)\s*$",article_body,maxsplit=1)[0]
+                        actual_yield=bool(re.search(r"\b(?:ad revenue|ARPDAU|eCPM|ad earnings)\b[^.!?]{0,70}\b(?:grew|increased|improved|rose|lift|uplift)\b|\b(?:grew|increased|improved|rose|lift|uplift)\b[^.!?]{0,70}\b(?:ad revenue|ARPDAU|eCPM|ad earnings)\b",main_body,re.I))
+                        if actual_yield and yield_signal:sdk_performance=False
+                        else:yield_signal=False
                     liveops_signal=bool(exact_app and liveops_hint and re.search(r"\b(?:paying|payers?)\b",row["_text"],re.I)
                         and re.search(r"\b(?:non[- ]paying|non[- ]payers?|free players)\b",row["_text"],re.I)
                         and re.search(r"\b(?:segments?|segmented|segmentation|targeted offers|tailored offers)\b",row["_text"],re.I)
                         and re.search(r"\b(?:offers?|campaigns?|events?|bundles?)\b",row["_text"],re.I))
-                    kind="Historical LiveOps case: payer segments" if liveops_signal else "Mixed: acquisition and monetization signals" if acquisition and yield_signal else "Potential monetization case" if yield_signal else "Acquisition case" if acquisition else "Case study: scope unverified"
+                    kind="Historical ad-SDK performance case (not revenue)" if sdk_performance else "Historical LiveOps case: payer segments" if liveops_signal else "Mixed: acquisition and monetization signals" if acquisition and yield_signal else "Potential monetization case" if yield_signal else "Acquisition case" if acquisition else "Case study: scope unverified"
                     app=(out["identity"] or {}).get("app", name)
                     full_app=clean(app)
                     named_app_scope=len(full_app)>=5 and f" {full_app} " in f" {clean(hay)} " or bool(verified and paired_alias and host_matches(host,PARTNER_HOSTS))
@@ -1310,7 +1430,14 @@ class Desk:
                         or corroborated_short_app_case(out["identity"] or {},row["title"],row["_text"],ident)
                         or exact_store_brand_case(out["identity"] or {},row["title"],row["_text"],ident)
                         or partner_named_app_case(out["identity"] or {},row["title"],row["_text"],ident)))
-                    app_exact=linked_outcome or named_app_scope
+                    # A short brand can identify a native SDK case only when the exact
+                    # store brand also matches the owner and the brand is the actor.
+                    native_short=bool(verified and host_matches(host,PARTNER_HOSTS)
+                        and 3<=len(clean(app))<=12 and clean(app)==clean((out["identity"] or {}).get("publisher",""))
+                        and re.search(r"\bin[- ]app (?:monetization|bidding|inventory)\b",row["title"],re.I)
+                        and re.search(r"(?<!\w)"+re.escape(app)+r"\s+(?:integrated|implemented|adopted|rolled out)\b[^.!?]{0,100}\bSDK\b",article_body,re.I)
+                        and re.search(r"\b(?:Android and iOS|iOS and Android) apps?\b",article_body,re.I))
+                    app_exact=linked_outcome or named_app_scope or native_short
                     # Flagship brand stories can cover multiple distinct products. A
                     # shared company/domain or generic feature does not establish
                     # the target variant. Preserve a case as context if the
@@ -1341,12 +1468,22 @@ class Desk:
                             kind="Potential monetization case"
                     if verified:
                         kind=kind.replace("Potential monetization case","Historical monetization case").replace("Mixed: acquisition and monetization signals","Historical case: acquisition and monetization")
+                    channel_scope=app_channel_scope(dict(title=row["title"],partner_case=host_matches(host,PARTNER_HOSTS),read_mode=row["read_mode"],_text=row["_text"]),out["identity"] or {})
+                    if channel_scope:
+                        out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],"kind":("Other platform result; target-platform rollout not verified" if channel_scope=="other_platform_complete_target_planned" else "Web or mixed-channel case: native outcome not verified"),"scope":lookup_name,"exact_app":False,"monetization":False,"acquisition":False,"context_only":True,"partner_case":True,"read_mode":row["read_mode"],"_text":row["_text"]})
+                        continue
                     portfolio_only=explicit_shared_brand_portfolio(dict(partner_case=host_matches(host,PARTNER_HOSTS),read_mode=row["read_mode"],_text=row["_text"],linked_app_outcome=linked_outcome),out["identity"] or {})
+                    # Explicit deal revenue can be seller-side even when no CPM
+                    # or mediation vocabulary appears; exact scope remains required.
+                    if verified and not portfolio_only and scoped_revenue_route(dict(partner_case=host_matches(host,PARTNER_HOSTS),
+                            exact_app=bool(app_exact or strong_short),read_mode=row["read_mode"],_text=article_body),app):
+                        yield_signal=True
+                        kind="Historical monetization case" if not acquisition else "Historical case: acquisition and monetization"
                     if portfolio_only and yield_signal:
                         kind="Historical monetization case: publisher portfolio only"
                     out["evidence"].append({"source":row["url"],"title":row["title"],"date":row["date"],"kind":kind,
-                        "scope":lookup_name if portfolio_only else scope,"exact_app":not portfolio_only and bool(app_exact or strong_short or (exact_app and liveops_signal)),"linked_app_outcome":linked_outcome,"outcome_only_scope":bool(linked_outcome and (not (named_app_scope or strong_short) or f" {alias} " not in f" {title_words} ")),"verified_format_scope":verified_format_scope,"partner_case":host_matches(host,PARTNER_HOSTS),"first_party":bool(objective_first_party),"monetization":yield_signal,"acquisition":acquisition,"liveops_signal":liveops_signal,"liveops_hint":liveops_hint,
-                        "read_mode":row.get("read_mode","search preview"),"context_only":verified and not (yield_signal or acquisition or liveops_signal),"_text":row["_text"]})
+                        "scope":lookup_name if portfolio_only else scope,"exact_app":not portfolio_only and bool(app_exact or strong_short or sdk_performance or (exact_app and liveops_signal)),"linked_app_outcome":linked_outcome,"outcome_only_scope":bool(linked_outcome and (not (named_app_scope or strong_short) or f" {alias} " not in f" {title_words} ")),"verified_format_scope":verified_format_scope,"sdk_performance":sdk_performance,"partner_case":host_matches(host,PARTNER_HOSTS),"first_party":bool(objective_first_party),"monetization":yield_signal,"acquisition":acquisition,"liveops_signal":liveops_signal,"liveops_hint":liveops_hint,
+                        "read_mode":row.get("read_mode","search preview"),"context_only":verified and not (yield_signal or acquisition or liveops_signal or sdk_performance),"_text":row["_text"]})
                     if len(out["evidence"])>=8:
                         break
             collect(hits)
@@ -1355,7 +1492,7 @@ class Desk:
                 collect(discover("Find original ad-tech vendor case studies for this exact app, especially its documented ad formats, ad monetization, app-open, native, rewarded placements, payer segmentation and ad yield. Prefer primary Google AdMob, Unity LevelPlay, InMobi, Liftoff Monetize and Digital Turbine publisher monetization case libraries over acquisition or generic revenue articles. Distinguish offerwalls from rewarded video and preserve the actual format. Also look for a case about the exact developer’s game portfolio even if the individual title is not mentioned; keep its scope at publisher level.",partner_queries(app,name)))
                 targeted=out["evidence"];out["evidence"]=[]
                 seen=set()
-                for item in sorted(targeted+prev,key=lambda x:(bool(x.get("lifecycle_lead")),x.get("kind") in {"Publisher no-ad policy lead","Publisher ad-design lead","Publisher monetization lead"},bool(x.get("partner_case") and x.get("monetization")),bool(x.get("monetization")),bool(x.get("exact_app"))),reverse=True):
+                for item in sorted(targeted+prev,key=lambda x:(bool(x.get("lifecycle_lead")),x.get("kind") in {"Publisher no-ad policy lead","Publisher ad-design lead","Publisher monetization lead"},bool(x.get("partner_case") and (x.get("monetization") or x.get("sdk_performance"))),bool(x.get("monetization") or x.get("sdk_performance")),bool(x.get("exact_app"))),reverse=True):
                     if item["source"] not in seen:
                         out["evidence"].append(item);seen.add(item["source"])
                 out["evidence"]=out["evidence"][:8]
@@ -1442,7 +1579,7 @@ class Desk:
                         out["searches"]+=1
                         response=client.fetch_articles(article_urls,
                           f"Read the exact publisher article for {app}. Preserve the actual previously implemented rewarded ad format, the player's opt-in choice and feedback, and exact named app. Do not infer current ads, financial results or current mediation." if design_focus else
-                          f"Read the actual source for listed publisher {name} and exact target app {app} (base title {brand}); distinguish similarly named sequels and other portfolio titles. Extract the specific sentence naming the target app and its operating performance in a business review, or ad monetization evidence. For a LiveOps case, preserve exact player-paying-status segmentation, offer strategy, events, and the app name; do not treat IAP results as ad yield. For first-party historical ad design, preserve the precise implemented ad format, explicit opt-in design and player feedback even if no numeric ad outcomes are disclosed. Include the issuer's heading and period. Read recent verified product or ad-format announcements, or the relevant section of an earnings release or PDF. Extract title, reporting period/date, correct issuer, named publisher/app, and the exact commercial evidence (advertising revenue direction, premium or open programmatic volume, demand, ad formats, or historical case-study outcome). Preserve the actual sentence documenting an executed ad format or integration (including specific native MREC, banner floor-price tests, native video, outstream, interstitial or rewarded formats, offerwalls distinct from rewarded video, bidder-pool expansion, bidding and waterfall, or ad-free benefits) and nearby audience UX, performance/retention or revenue context, even if a numeric outcome is unavailable. Preserve metric labels, reference numbers and the corresponding dataset footnotes (exact title, platform, reporting period) as printed. Preserve the main-text sentences and any actual inline official app-store links in those sentences, not navigation or search snippets. Distinguish explicit portfolio-level strategy from app-specific evidence and proposed future formats. If an interim report explicitly describes the exact game’s sustained long-term operations, preserve that sentence and reporting period; never confuse a sequel with the original. For official lifecycle notices preserve the exact target app heading and complete sentence specifying end-of-service effective date. Do not infer current app performance.")
+                          f"Read the actual source for listed publisher {name} and exact target app {app} (base title {brand}); distinguish similarly named sequels and other portfolio titles. Extract the specific sentence naming the target app and its operating performance in a business review, or ad monetization evidence. For a LiveOps case, preserve exact player-paying-status segmentation, offer strategy, events, and the app name; do not treat IAP results as ad yield. For an ad segmentation experiment, preserve whether purchase eligibility was predicted or known, the randomized comparison and control, unchanged placements/design, format, and whether audience growth contributed to total revenue. Do not conflate prior migration with an experimental comparison. For rewarded retention comparisons distinguish self-selected ad viewers from randomly assigned arms, and impression share from impression growth; retain exact named completed ad intervention and documented collection placement with its app scope. For first-party historical ad design, preserve the precise implemented ad format, explicit opt-in design and player feedback even if no numeric ad outcomes are disclosed. Include the issuer's heading and period. Read recent verified product or ad-format announcements, or the relevant section of an earnings release or PDF. Extract title, reporting period/date, correct issuer, named publisher/app, and the exact commercial evidence (advertising revenue direction, premium or open programmatic volume, demand, ad formats, or historical case-study outcome). Preserve the actual sentence documenting an executed ad format or integration (including specific native MREC, banner floor-price tests, native video, outstream, interstitial or rewarded formats, offerwalls distinct from rewarded video, bidder-pool expansion, bidding and waterfall, or ad-free benefits) and nearby audience UX, performance/retention or revenue context, even if a numeric outcome is unavailable. Preserve metric labels, reference numbers and the corresponding dataset footnotes (exact title, platform, reporting period) as printed. Preserve the main-text sentences and any actual inline official app-store links in those sentences, not navigation or search snippets. Distinguish explicit portfolio-level strategy from app-specific evidence and proposed future formats. If an interim report explicitly describes the exact game’s sustained long-term operations, preserve that sentence and reporting period; never confuse a sequel with the original. For official lifecycle notices preserve the exact target app heading and complete sentence specifying end-of-service effective date. Do not infer current app performance.")
                         allowed={article_key(url) for url in article_urls}
                         seen=set()
                         for row in source_rows(response,article=True):

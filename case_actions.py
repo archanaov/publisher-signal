@@ -1,7 +1,92 @@
 """Completed, exact-app public case experiments with specific test safeguards."""
 import re
 
+def app_channel_scope(case, identity):
+    """An exact brand match is not an exact inventory-channel match."""
+    if not (identity.get("store_id") or re.search(r"play\.google\.com|apps\.apple\.com",str(identity.get("source","")))):
+        return ""
+    if not case.get("partner_case") or case.get("read_mode") not in {"page text","article extract"}:return ""
+    title=str(case.get("title",""))
+    body=re.split(r"(?im)^\s*#{0,6}\s*(?:Related resources|Related case studies|Related stories)\s*$",str(case.get("_text","")),maxsplit=1)[0]
+    web=r"\b(?:desktop(?: and mobile)? web|mobile web|web inventory|web pageviews|website inventory|web wrapper|web header bidding)\b"
+    native=r"\b(?:in[- ]app (?:monetization|bidding|inventory|advertising|ads?)|native (?:mobile )?app(?:s| inventory)?|(?:Android and iOS|iOS and Android) (?:apps?|inventory|revenue))\b"
+    if re.search(web,title+" "+body,re.I) and not re.search(native,title+" "+body,re.I):return "web_only"
+    # Mixed channel stories may report unrelated web results. Require a native-specific completed intervention and a native-bound outcome.
+    if re.search(web,body,re.I) and re.search(native,title+" "+body,re.I):
+        return "mixed" if not re.search(native,title,re.I) else ""
+    # An exact app may have an iOS-only completed test/rollout while Android
+    # is only a proposed next phase (or vice versa). Do not use the historic
+    # result to support a target-platform intervention, even for the same game.
+    source=str(identity.get("source",""))
+    os="android" if "play.google.com/" in source else "ios" if "apps.apple.com/" in source or "itunes.apple.com/" in source else ""
+    if os:
+        opposite="ios" if os=="android" else "android"
+        clauses=re.split(r"[.!?;]\s+|[\r\n]+",body)
+        planned=lambda x: bool(re.search(r"\b(?:plan(?:s|ned|ning)?|look forward|intend(?:s|ed)?|aim(?:s|ed)?|will|next phase|now expand(?:ing)?)\b",x,re.I))
+        initiative=r"\b(?:expand(?:ing|ed)?|roll(?:ing|ed)? out|deploy(?:ing|ed)?|implement(?:ing|ed)?|use|leverag(?:e|ing|ed)|test(?:ing|ed)?)\b"
+        future=any(planned(x) and re.search(initiative,x,re.I) and re.search(r"\b"+os+r"\b",x,re.I) for x in clauses)
+        complete=any(not planned(x) and re.search(r"\b"+opposite+r"\b",x,re.I) and re.search(r"\b(?:rolled out|deployed|implemented|leveraged|integrated|used|all)\b",x,re.I)
+                     and re.search(r"\b(?:traffic|inventory|ads?|bidder|mediation)\b",x,re.I) for x in clauses)
+        target_done=any(not planned(x) and re.search(r"\b"+os+r"\b",x,re.I) and re.search(r"\b(?:rolled out|deployed|implemented|leveraged|integrated|used|tested)\b",x,re.I) for x in clauses)
+        if future and complete and not target_done:return "other_platform_complete_target_planned"
+    return ""
+
 PROPOSALS={
+    "Historical seasonal yield comparison": (
+        "Peak-period versus ordinary-period incremental demand",
+        "If eligible inventory still runs, TapMind could compare extra brand, agency and programmatic demand at unchanged ad frequency across peak and ordinary periods.",
+        "Confirm current formats, markets, peak calendar and demand compatibility. Run concurrent randomized holdouts in each period at fixed floors, frequency and placements. Report peak and ordinary net revenue per eligible request, fill, retention and purchase conversion separately; weight by eligible requests for the overall result. Historical peak eCPM and overall eCPM are not comparable to incremental revenue or a year-round forecast.",
+    ),
+    "Historical creative-quality and click integrity": (
+        "Additional approved demand with click-integrity safeguards",
+        "If those ads still run, TapMind could test extra brand, agency and programmatic demand while preserving creative controls and placement rules.",
+        "Confirm current ad placements and creative restrictions. Hold placements, frequency, floor and eligibility fixed; compare net revenue per eligible request, accidental-click complaints, invalid traffic, uninstall and retention rates alongside CTR. Lower CTR may reflect fewer unintended clicks, not worse demand; do not optimize CTR alone or claim historical outcomes as current.",
+    ),
+    "Historical banner experiment with separate acquisition outcomes": (
+        "Banner yield without changing acquisition",
+        "If banners still run, TapMind could test extra brand, agency and programmatic demand at the same layout and frequency.",
+        "Confirm existing banner placements and compatible demand. Compare net banner revenue per eligible request, total net revenue per assigned user, viewability, retention and purchase conversion. Keep paid acquisition mix and fullscreen frequency fixed. The historical banner experiment measured in-app advertising, while later paid-acquisition cohorts produced separate purchase and retention outcomes; neither is a demand-only uplift.",
+    ),
+    "Historical source-scoped PMP demand": (
+        "Incremental approved brand and agency deal demand",
+        "If you still sell eligible inventory through private deals, TapMind could test additional brand, agency and programmatic demand without adding ad slots.",
+        "Confirm current eligible private marketplace inventory and approved supply paths. Compare net incremental revenue per eligible request, matched unique buyers, fill and displaced open-market or direct revenue. Hold inventory and frequency fixed. Historic PMP and partner-sourced deal revenue are not total publisher revenue.",
+    ),
+    "Historical offline interstitial purchase protection": (
+        "Incremental demand on offline interstitials",
+        "If those offline ads still run, TapMind could test extra brand, agency and programmatic demand without changing frequency or live matches.",
+        "Verify current predicted-nonspender eligibility and offline bot-mode interstitial placement. Preserve eligibility, caps, purchase entitlements and live multiplayer. Compare net total revenue per assigned eligible player, IAP conversion, ARPPU and retention; do not revive failed ad-removal or frequency expansion. Historic rollout outcomes are not a demand-only lift or a projected full rollout.",
+    ),
+    "Historical registration incentive economics": (
+        "Demand test at unchanged onboarding incentives",
+        "TapMind could compare extra brand, agency and programmatic demand on eligible existing ads without altering registration rewards or purchases.",
+        "Confirm current eligible placements before testing. Hold registration incentive, virtual currency economy, reward rules, ad frequency, and game access fixed. Measure net total revenue including IAP, registration completion, retention and ad yield per assigned player. The exact-app registration incentive experiment did not test bidding; portfolio and unnamed-app ad outcomes must not be transferred.",
+    ),
+    "Historical native app bidding expansion": (
+        "Native-app incremental demand",
+        "If compatible with your current app setup, TapMind could test additional brand, agency and programmatic bids on one existing placement without increasing ad frequency.",
+        "Confirm platform-specific supported inventory, commercial eligibility and current adapter. Split comparable eligible app traffic at unchanged placement, frequency and floor policy. Compare net revenue per eligible request, fill, creative complaints, playback or core-task completion, retention and paid entitlements. Historical Android and iOS combined outcomes are not Android-only, and web outcomes are not native-app evidence.",
+    ),
+    "Historical temporary premium rewarded access": (
+        "Incremental rewarded demand for temporary premium access",
+        "If optional premium-preview rewards still run, TapMind could test extra brand, agency and programmatic demand without changing access duration or interrupting core tasks.",
+        "Confirm existing voluntary rewarded preview eligibility and adapter compatibility. Randomly assign eligible non-paying users before opt-in; keep preview duration, paid entitlements, frequency and connection or core-task flow fixed. Compare total net revenue including subscriptions, paid conversion, reward completion, connection or task completion and retention. The prior result combined ad and subscription revenue; it does not quantify isolated ad lift or current demand performance.",
+    ),
+    "Historical ad-SDK performance migration": (
+        "Performance-safe incremental demand",
+        "If compatible, TapMind could test additional brand, agency and programmatic demand through a lightweight adapter, preserving the startup and gameplay experience.",
+        "Confirm current ad inventory, adapter compatibility and baseline performance; use a randomized holdout with the same placements, frequency and purchase entitlements. Compare net revenue per eligible request, show rate, P95 cold-start time, ANRs, crash-free sessions and retention by device class. The historical SDK migration measured performance, not incremental ad revenue; do not assume a current performance issue or claim the same gains.",
+    ),
+    "Historical controlled predicted-purchaser segmentation": (
+        "Incremental rewarded demand within existing purchase-protection rules",
+        "If your purchase-protection rules and rewarded placements still run, TapMind could compare extra brand, agency and programmatic demand while keeping eligibility and frequency fixed.",
+        "Confirm current voluntary rewarded placements, present cohort eligibility and compatible demand integration. Predicted non-purchasers are not confirmed non-payers; avoid relabeling users, changing thresholds or treating the prediction as certainty. Randomly assign eligible users before opt-in; retain current cohort rules, rewards, placements, caps and paid ad-free entitlements. Compare total net revenue per assigned user including purchases, conversion, reward completion, retention, CPM and fill. The earlier comparison tested mediation with versus without segmentation, not extra demand; audience growth also contributed to the reported total revenue increase.",
+    ),
+    "Historical controlled non-payer rewarded rollout": (
+        "Incremental rewarded demand in an eligible non-payer cohort",
+        "If the optional rewarded placements still run, TapMind could compare additional brand, agency and programmatic demand with reward, eligibility and cooldown unchanged.",
+        "Confirm current placements, cohort eligibility and commercial compatibility rather than assuming the historic age gate still applies. Randomly assign eligible players before ad opt-in; keep reward economics, caps, cooldown, eligibility and other ad units fixed. Compare total net revenue per assigned player including purchases, completion, retention, latency and creative feedback. The historic control-versus-ads-enabled result applies only to the tested non-payer cohort, not incremental demand or all players.",
+    ),
     "Historical separate rewarded-video auction test": (
         "Incremental rewarded-video demand with purchase safeguards",
         "If those optional videos still run, TapMind could compare additional brand, agency and programmatic demand at the same reward and eligibility, without modifying the offerwall.",
@@ -181,6 +266,211 @@ def primary_offerwall_case(case):
         for line in re.split(r"(?<=[.!?])\s+|[\n\r]+",body)))
 
 
+def controlled_predicted_segmentation(body, app):
+    """A completed randomized change in predicted purchase eligibility, not a verified payer history or bidding experiment."""
+    label=re.split(r"[:™®]|\s+[-–—|]\s+",str(app),1)[0].strip()
+    if len(label)<7:return False
+    title=r"(?<!\w)"+re.escape(label)+r"(?!\w)"
+    text=re.split(r"(?im)^\s*#{0,6}\s*(?:Related resources|Related case studies|Related stories)\s*$",str(body),maxsplit=1)[0]
+    # A second linked app may be the actual target of the experiment.
+    for link in re.finditer(r"\[([^\]\n]+)\]\(https://(?:play\.google\.com/store/apps/details|apps\.apple\.com/[^)]*/app/)[^)]*\)",text,re.I):
+        if not re.search(title,link.group(1),re.I):return False
+    text=re.sub(r"\[([^\]\n]+)\]\(https://[^)]+\)",r"\1",text)
+    if not re.search(title,text,re.I) or re.search(title+r"\s+(?:2|ii|sequel|pro|lite|premium)\b",text,re.I):return False
+    if re.search(r"\b(?:another|different|other|separate) (?:app|title|game)\b",text,re.I):return False
+    pred=r"\bpredicted\s+(?:non[- ](?:purchasers?|payers?)|non[- ]purchasing users?)\b"
+    paid=r"\bpredicted\s+(?:purchasers?|payers?|purchasing users?)\b"
+    complete=r"\b(?:A/B tested|tested|compared|ran an A/B test|conducted an experiment)\b"
+    uncertain=r"\b(?:plans?|planned|proposed|would|could|might|will|never|not yet|did not (?:test|compare))\b"
+    parts=re.split(r"(?<=[.!?])\s+|[\n\r]+",text)
+    for i,c in enumerate(parts):
+        near=" ".join(parts[max(0,i-1):i+6])
+        if not re.search(complete,c,re.I) or re.search(uncertain,c,re.I):continue
+        if not all(re.search(x,c,re.I) for x in (r"\bmediation\s+alone\b",r"\bmediation\s+with\s+(?:smart |predictive )?segmentation\b")):continue
+        # If either arm changed placement/layout, the premise of a
+        # controlled eligibility test is false. Don't treat a mention as
+        # proof that both placement and design stayed fixed.
+        if re.search(r"(?<!not )\b(?:changed|altered|redesigned|modified)\b[^.!?]{0,50}\b(?:ad )?(?:placements?|design|layout)\b",near,re.I):continue
+        if not all(re.search(x,near,re.I) for x in (
+            r"\b(?:random(?:ly)? assign(?:ed|ment)?|randomi[sz]ed)\b",
+            r"\b(?:control group|control arm|holdout)\b",
+            r"\b(?:did not change|unchanged|same|fixed)\b[^.!?]{0,85}\b(?:ad )?placements?\b",
+            r"\b(?:did not change|unchanged|same|fixed)\b[^.!?]{0,90}\b(?:design|layout)\b",
+            r"\b(?:conversion|retention)\b",
+        )):continue
+        if all(re.search(x,text,re.I) for x in (
+            pred,paid,r"\brewarded (?:video )?ads?\b",
+            r"\b(?:CPMs?|ARPU|average revenue per user)\b[^.!?]{0,80}\b(?:increase|increased|grew|improved|higher|growth)\b|\b(?:increase|increased|grew|improved|higher|growth)\b[^.!?]{0,80}\b(?:CPMs?|ARPU|average revenue per user)\b",
+            r"\b(?:audience (?:growth|expansion)|expansion of (?:their|the) audience|growing audience)\b",
+        )):return True
+    return False
+
+
+def controlled_nonpayer_rollout(body, app):
+    """Recognize a measured ads-enabled vs control experiment on an exact title.
+    Require the title in the outcome neighborhood and an executed rewarded
+    placement test, not a suggested nine-placement plan or all-player result.
+    """
+    label=re.split(r"[:™®]|\s+[-–—|]\s+",str(app),1)[0].strip()
+    if len(label)<8 or len(label.split())<2:return False
+    title=r"(?<!\w)"+re.escape(label)+r"(?!\w)"
+    body=re.split(r"(?im)^\s*#{0,6}\s*(?:Related resources|Related case studies|Related stories)\s*$",str(body),maxsplit=1)[0]
+    if re.search(title+r"\s+(?:2|ii|sequel|pro|lite|premium)\b",body,re.I):return False
+    if re.search(r"\b(?:another|different|other|separate) (?:app|title|game)\b",body,re.I):return False
+    clauses=re.split(r"(?<=[.!?])\s+|[\n\r]+",body)
+    uncertain=r"\b(?:plans?|planned|would|could|might|will|never|not|proposed|estimated)\b"
+    cohort=r"\b(?:non[- ]payers?|non[- ]paying (?:users?|players?))\b"
+    age=r"(?:\bD\s*(\d{1,3})\+|\b(?:over|more than|at least)\s+(\d{1,3})\s+days?\b|\b(\d{1,3})\+\s*days?\b)"
+    def ages(c):return {int(next(g for g in m.groups() if g)) for m in re.finditer(age,c,re.I)}
+    actual_ages=set()
+    for c in clauses:
+        if (re.search(r"\b(?:tested|testing|piloted|implemented|rolled out|enabled)\b[^.!?]{0,120}\brewarded (?:video )?(?:ad )?placements?\b",c,re.I)
+                and not re.search(uncertain,c,re.I) and re.search(cohort,c,re.I)):
+            actual_ages.update(ages(c))
+    if not actual_ages:return False
+    for i,c in enumerate(clauses):
+        near=" ".join(clauses[max(0,i-1):i+2])
+        if (re.search(title,near,re.I) and re.search(r"\b(?:control (?:group|arm)|holdout)\b",c,re.I)
+            and re.search(r"\b(?:enabled (?:group|arm)|(?:group|arm|players?|users?) (?:that |who )?received ads|ads[- ]enabled (?:group|arm))\b",c,re.I)
+            and re.search(r"\b(?:A/B test|experiment|comparison)\b",c,re.I)
+            and re.search(r"\b(?:uplift|increase|growth|grew|increased|boost|lift|higher)\b",c,re.I)
+            and re.search(r"\bARPDAU\b",c,re.I) and re.search(r"\b(?:IAP|in[- ]app purchases?)\b",c,re.I)
+            and re.search(cohort,near,re.I) and bool(actual_ages.intersection(ages(near)))
+            and not re.search(uncertain,c,re.I)):
+            return True
+    return False
+
+
+def sdk_performance_migration(body, app):
+    """Require completed, named ad-SDK rollout and measured local performance.
+    An SDK outcome is not evidence of incremental ad revenue or current stack."""
+    norm=lambda x: ' '.join(re.findall(r"\w+",str(x).casefold()))
+    name=norm(app)
+    if len(name)<6:return False
+    body=re.split(r"(?im)^\s*#{0,6}\s*(?:Related resources|Related case studies|Related stories)\s*$",body,maxsplit=1)[0]
+    lines=re.split(r"(?<=[.!?])\s+|[\r\n]+",body)
+    title=r"\b"+re.escape(name)+r"\b(?!\s+(?:[0-9]+|ii|iii|pro|lite|premium|sequel|remastered)\b)"
+    sdk=r"\b(?:GMA|Google Mobile Ads|ad(?:vertising)?|mediation)\b.{0,38}\bSDK\b"
+    done=r"\b(?:rolled out|rollout|migrated|migration|switched|integrated|adopted|deployed)\b"
+    future=r"\b(?:plan(?:s|ned|ning)?|proposed|would|could|might|will|not|never|expected|targeted)\b"
+    for i,line in enumerate(lines):
+        if not (re.search(title,norm(line)) and re.search(sdk,line,re.I)
+                and re.search(done,line,re.I) and not re.search(future,line,re.I)):
+            continue
+        # A result may be printed as number and label on separate lines.
+        # Stop before a distinct experiment or another title's results.
+        nearby=" ".join(lines[i+1:i+12])
+        if re.search(r"\b(?:another|other|different|separate) (?:app|title|game|experiment)\b",nearby,re.I):continue
+        metrics=[
+            r"\b\d+(?:[.,]\d+)?\s*%\s*(?:improvement in (?:app )?stability|increase in crash.free sessions|reduction in (?:slow )?cold starts?|fewer (?:slow )?cold starts?|reduction in crash(?:es| rate)|reduction in startup time)",
+            r"\b(?:app stability|crash.free sessions|cold.starts?|startup time|crash rate)\b[^.!?]{0,45}\b(?:improved|increased|decreased|reduced|fell|rose)\b[^.!?]{0,30}\d+(?:[.,]\d+)?\s*%",
+        ]
+        if not re.search(future,nearby,re.I) and any(re.search(m,nearby,re.I) for m in metrics):
+            return True
+    return False
+
+
+def board_game_store_alias(app):
+    """A descriptive category suffix is not an edition or sequel."""
+    split=re.split(r"\s*[-–—:]\s*",str(app),maxsplit=1)
+    if len(split)==2 and len(split[0].replace(" ",""))>=8 and re.fullmatch(r"(?:(?:classic|strategy|multiplayer|online) )?board game",split[1],re.I):
+        return split[0].strip()
+    return str(app)
+
+
+def scoped_experiment(case, app):
+    """Recognize separately evidenced interventions, not a whole-case transfer."""
+    if not (case.get("exact_app") and case.get("partner_case") and case.get("monetization")
+            and not case.get("context_only") and case.get("read_mode") in {"page text","article extract"}):
+        return None
+    label=re.split(r"[:™®]|\s+[-–—|]\s+",board_game_store_alias(app),1)[0].strip()
+    if len(label)<5:return None
+    name=r"(?<!\w)"+re.escape(label)+r"(?!\w)"
+    t=re.sub(r"\[([^\]\n]+)\]\(https://[^)]+\)",r"\1",str(case.get("_text","")))
+    parts=re.split(r"(?<=[.!?])\s+|[\n\r]+",t)
+    if not re.search(name,t,re.I):return None
+    # The failed strategy can be in the same source as the successful one.
+    # Anchor the new unit, cohort, location and observed result separately.
+    for i,c in enumerate(parts):
+        if not re.search(r"\b(?:created|introduced|implemented|placed|chose to place|rolled out|tested)\b",c,re.I):continue
+        if re.search(r"\b(?:planned|will|would|never|not yet)\b",c,re.I):continue
+        near=" ".join(parts[max(0,i-4):i+6])
+        if all(re.search(x,near,re.I) for x in (
+            r"\b(?:predicted|predict(?:s|ed)?)\s+(?:non[- ](?:spenders?|payers?|purchasers?))\b",
+            r"\binterstitial(?: ads?| ad units?)?\b",
+            r"\boffline (?:mode|version|gameplay)\b",
+            r"\b(?:bot|CPU|computer opponent)\b",
+            r"\b(?:live|multiplayer)\b",
+        )) and re.search(r"\binterstitial (?:ad )?revenue\b\s+(?:had |has )?(?:increased|grew|rose)\b|\b(?:increased|grew|rose)\b[^.!?;,]{0,45}\binterstitial (?:ad )?revenue\b",t,re.I):
+            if re.search(r"\b(?:retention|ARPPU)\b[^.!?]{0,80}\b(?:steady|unchanged|constant|stable)\b|\b(?:steady|unchanged|constant|stable)\b[^.!?]{0,80}\b(?:retention|ARPPU)\b",t,re.I):
+                return "Historical offline interstitial purchase protection"
+    # Named registration/incentive action is different from buyer competition
+    # reported for all apps or an unnamed trial. Anchor the tested action
+    # to the named app in the same or immediately preceding sentence.
+    for i,c in enumerate(parts):
+        if not re.search(r"\b(?:A/B test(?:ed|ing)?|tested|experimented with|compared|varied)\b",c,re.I):continue
+        if re.search(r"\b(?:planned|will|would|never|not yet)\b",c,re.I):continue
+        near=" ".join(parts[max(0,i-1):i+3])
+        if not re.search(name," ".join(parts[max(0,i-1):i+1]),re.I):continue
+        if all(re.search(x,near,re.I) for x in (
+            r"\b(?:registration|registr(?:ation|er)|sign[- ]?up|onboarding)\b",
+            r"\b(?:coins|virtual currency|virtual credits)\b",
+            r"\b(?:retention|conversion)\b",
+            r"\b(?:IAP|in[- ]app purchases?|purchase revenue)\b",
+            r"\b(?:IAA|ad revenue|in[- ]app ad(?:vertising|s))\b",
+            r"\b(?:best|improved|higher|increased|outperformed|performed better)\b",
+        )) and not re.search(r"\b(?:might|could|would|will|expect(?:ed)?|forecast|project(?:ed)?)\b",near,re.I):return "Historical registration incentive economics"
+    return None
+
+
+def scoped_revenue_route(case,app):
+    """Select completed seller-side action, not headline or buyer-cohort outcome."""
+    if not (case.get("partner_case") and case.get("exact_app") and
+            case.get("read_mode") in {"page text","article extract"} and not case.get("context_only")):
+        return None
+    label=re.split(r"[:™®]|\s+[-–—|]\s+",app,1)[0].strip()
+    body=re.split(r"(?im)^\s*#{0,6}\s*(?:Related resources|Related case studies|Related stories)\s*$",str(case.get("_text","")),1)[0]
+    if len(label)<5 or not re.search(r"(?<!\w)"+re.escape(label)+r"(?!\w)",body,re.I):
+        return None
+    # Outcomes must be the same seller-side action and metric, not a headline,
+    # hypothetical forecast, unrelated title, or a general market trend.
+    blocked=r"\b(?:plans?|planned|would|will|could|might|forecast|projected|expected|another app|other game|another title|different app|different game|different title|did not)\b"
+    for m in re.finditer(r"\b(?:integrated|implemented|adopted|introduced|partnered|tested|rolled out)\b[^.!?]{0,130}\b(?:ad filters?|creative controls?|ad quality|ad review|ad blocking|ad protection|creative screening|mediation|bidding|demand|ad network)\b",body,re.I):
+        before=body[max(0,m.start()-140):m.start()].rsplit(".",1)[-1]
+        near=body[max(0,m.start()-140):min(len(body),m.end()+650)]
+        if re.search(blocked,before,re.I) or re.search(blocked,near,re.I):continue
+        if (re.search(r"\b(?:ad filters?|creative controls?|ad quality|ad review|ad blocking|ad protection|creative screening)\b",m.group(),re.I)
+            and re.search(r"\b(?:CTR|click.through rate)\b[^.!?]{0,70}\b(?:fell|decreased|declined|dropped|reduced|lower)\b|\b(?:lower|decreased|reduced|declining)\b[^.!?]{0,50}\b(?:CTR|click.through rate)\b",near,re.I)
+            and re.search(r"\b(?:accidental|unintentional|unintended|misleading)\b[^.!?]{0,45}\bclicks?\b",near,re.I)
+            and re.search(r"\b(?:uninstalls?|uninstall rate|retention|ad complaints?|invalid traffic)\b",near,re.I)):
+            return "Historical creative-quality and click integrity"
+        if (re.search(r"\b(?:mediation|bidding|demand|ad network)\b",m.group(),re.I)
+            and re.search(r"\b(?:peak|holiday|seasonal|festive|high season)\b[^.!?]{0,100}\b(?:eCPMs?|effective CPM)\b|\b(?:eCPMs?|effective CPM)\b[^.!?]{0,100}\b(?:peak|holiday|seasonal|festive|high season)\b",near,re.I)
+            and re.search(r"\b(?:overall|on average|average)\b[^.!?]{0,75}\b(?:eCPMs?|effective CPM)\b|\b(?:eCPMs?|effective CPM)\b[^.!?]{0,75}\b(?:overall|on average|average)\b",near,re.I)
+            and len(re.findall(r"\d+(?:\.\d+)?\s*%",near))>=2
+            and re.search(r"\b(?:increased|improved|grew|rose|boosted|achieved|uplift|lift)\b",near,re.I)):
+            return "Historical seasonal yield comparison"
+    # A source can name the app then report a separate UA cohort. Require the
+    # banner action and outcome in one clause, not any numeric headline.
+    for clause in re.split(r"(?<=[.!?])\s+|[\r\n]+",body):
+        if re.search(r"\b(?:planned|would|will|could|might|failed|did not|another app|other game)\b",clause,re.I):
+            continue
+        if (re.search(r"\b(?:A/B tests?|A/B tested|tested|experimented with)\b[^.!?]{0,120}\bbanner ads?\b",clause,re.I)
+            and re.search(r"\b(?:boosted|boosting|increased|increasing|grew|improving|improved)\b[^.!?]{0,45}\b(?:in[- ]app )?ad(?:vertising)? revenue\b|\b(?:in[- ]app )?ad revenue\b[^.!?]{0,45}\b(?:increased|grew|improved)\b",clause,re.I)
+            and re.search(r"\b(?:paid |user )?acquisition campaigns?\b",body,re.I)
+            and re.search(r"\b(?:IAP|in[- ]app purchases?|purchase revenue)\b",body,re.I)
+            and re.search(r"\b(?:retention|D[0-9]+ retention)\b",body,re.I)):
+            return "Historical banner experiment with separate acquisition outcomes"
+    # Deal revenue is scoped to the named seller/partner inventory, not the
+    # publisher's whole business. Require implemented deals and explicit scope.
+    if (re.search(r"\b(?:partnered|implemented|introduced|integrated|curated|brought|launched|worked with)\b[^.!?]{0,130}\b(?:private marketplace(?: deals?)?|PMPs?|buyer deals?)\b",body,re.I)
+        and re.search(r"\b(?:PMP|private marketplace) revenue\b",body,re.I)
+        and re.search(r"\b(?:across|from|on)\b[^.!?]{0,70}\b(?:monetized inventory|sourced deals|partner inventory|partner[- ]monetized inventory)\b",body,re.I)
+        and re.search(r"\b(?:open market|open auction|open marketplace)\b",body,re.I)
+        and re.search(r"\b(?:increase|increased|grew|growth|uplift|lift|YoY)\b",body,re.I)):
+        return "Historical source-scoped PMP demand"
+    return None
+
 def action_candidates(case,app):
     if (case.get("context_only") or not case.get("exact_app") or not case.get("monetization") or not case.get("source") or case.get("read_mode") not in {"page text","article extract"}):
         return []
@@ -189,7 +479,7 @@ def action_candidates(case,app):
     result=r"\b(?:ad revenue|total revenue|overall revenue|eCPMs?|ARPDAU|ARPU|yield|retention|completion rate|purchase conversion|IAP|stability|crash rate)\b"
     done=r"\b(?:increased?|grew|improved|boosted|lifted|achieved|maintained|reduced|preserved|growth|stability rate|steady retention|retention was steady)\b"
     uncertain=r"\b(?:plans?|planned|planning|will|would|could|might|may|considering|intends?|never|not)\b"
-    unrelated=r"\b(?:another app|different app|other title|separate app|other game)\b"
+    unrelated=r"\b(?:another app|another game|another title|different app|different game|other title|separate app|other game)\b"
     def passage(action,*guards):
         for hit in re.finditer(action,t,re.I):
             sentence=t[max(0,hit.start()-100):hit.start()].rsplit(".",1)[-1]
@@ -201,6 +491,59 @@ def action_candidates(case,app):
     rows=[]
     def add(angle,hook,why,priority=7):
         rows.append((angle,why+" The historical experiment does not establish the current stack or results.",hook+" "+PROPOSALS[angle][1]+" Open to a quick 15-minute call?",hook,priority))
+    route=scoped_revenue_route(case,app)
+    if route=="Historical seasonal yield comparison":
+        add(route,f"I read how {app} saw different ad yield during peak and overall periods.",
+            "The historical peak and overall eCPM results are scoped to different periods, not an interchangeable year-round revenue lift.",19)
+        return rows
+    if route=="Historical creative-quality and click integrity":
+        add(route,f"I read how {app} used ad quality controls to address unintended clicks.",
+            "Lower CTR can indicate fewer accidental clicks, so optimize net yield and user experience together rather than clicks alone.",19)
+        return rows
+    if route=="Historical banner experiment with separate acquisition outcomes":
+        add(route,f"I read how {app} tested banner ads before expanding user acquisition.",
+            "The measured banner intervention and paid acquisition cohort outcomes are different experiments. Do not infer overall retention or purchase uplift from adding demand.",18)
+        return rows
+    if route=="Historical source-scoped PMP demand":
+        add(route,f"I read how {app} previously grew private marketplace demand alongside open auction.",
+            "The reported PMP and sourced-deal changes apply to partner inventory only. Compare net additional revenue and displacement, not the case headline as total publisher growth.",18)
+        return rows
+    special=scoped_experiment(case,app)
+    if special=="Historical offline interstitial purchase protection":
+        add(special,f"I read how {app} previously tested offline interstitials for predicted non-spenders while protecting live matches.",
+            "The completed segmented rollout is distinct from any earlier ad-load or ad-removal experiment. The measured result applies to the historical segmented offline interstitial design, not to rewarded removal or all players.",19)
+        return rows
+    if special=="Historical registration incentive economics":
+        add(special,f"I read how {app} tested registration coin incentives against retention and monetization.",
+            "The named app experiment changed onboarding incentives and measured both purchases and advertising. Broader bidding and unnamed-app outcomes are not evidence of app-specific bidding performance.",19)
+        return rows
+    if case.get("partner_case") and controlled_predicted_segmentation(case.get("_text",""),app):
+        add("Historical controlled predicted-purchaser segmentation",
+            f"I read how {app} previously tested purchase-protective ad segmentation.",
+            "Randomized mediation-with-versus-without-segmentation comparison, with unchanged placement and design. Eligibility was predicted rather than confirmed non-paying status. Revenue growth included audience expansion, so this is not a demand-only uplift or guaranteed future result.",15)
+        return rows
+    # Require a completed native SDK implementation, expansion of demand,
+    # and native outcome, rather than a web-wrapper case or planned SDK rollout.
+    native=r"\b(?:in[- ]app (?:monetization|bidding|inventory|ads?)|native (?:mobile )?apps?|Android and iOS apps?|iOS and Android apps?)\b"
+    if case.get("partner_case") and re.search(native,case.get("title","")+" "+t,re.I) and all(re.search(x,t,re.I) for x in (
+            r"\b(?:integrated|implemented|adopted|rolled out)\b[^.!?]{0,100}\bSDK\b",
+            r"\b(?:expanded|added|increased|more)\b[^.!?]{0,70}\b(?:bidding|demand) partners?\b",
+            r"\b(?:CPMs?|(?:programmatic|open[- ]marketplace) revenue)\b",
+            r"\b(?:grew|increased|improved|lift|uplift|higher)\b")) and not re.search(r"\b(?:mobile web|desktop web|web wrapper|website inventory)\b",t,re.I):
+        add("Historical native app bidding expansion",f"I read about {app}'s earlier in-app bidding expansion.","The completed native SDK integration expanded demand; historical CPM and programmatic revenue are separate measures, not proof of current mediation, current bid overlap or isolated causal uplift.",14)
+        return rows
+    # Admit a controlled temporary premium preview only with explicit
+    # nonpayer, subscription-screen, voluntary reward and combined outcome.
+    if case.get("partner_case") and all(re.search(x,t,re.I) for x in (
+            r"\bnon[- ]paying users\b",r"\b(?:closed|dismissed|closing)\b[^.!?]{0,55}\bsubscription screen\b",
+            r"\brewarded ads?\b",r"\b(?:limited time|temporary|limited duration)\b",
+            r"\b(?:premium features?|premium access)\b",r"\b(?:half|randomly assigned|control group|A/B test)\b",
+            r"\b(?:other half|control group)\b",r"\b(?:overall|total|combined) revenue\b",
+            r"\b(?:subscription and ads? revenue|ad and subscription revenue|subscription and advertising revenue)\b",
+            r"\b(?:increased?|grew|improved|boosted)\b")) and not re.search(unrelated,t,re.I):
+        add("Historical temporary premium rewarded access",f"I read how {app} tested optional rewards for temporary premium access.",
+            "The app-specific comparison reports combined ad and subscription revenue, not separate ad uplift. Keep current voluntary access and paid conversion protected.",15)
+        return rows
     # An offerwall headline sometimes describes two independently executed
     # interventions. A named rewarded-video deployment plus purchase gating
     # and a separate bidder experiment is actionable; combined revenue is not.
@@ -240,7 +583,7 @@ def action_candidates(case,app):
     test=any(re.search(r"\b(?:tested|piloted|trialed|trialled)\b[^.!?]{0,75}\b(?:hybrid setup|hybrid mediation|auction|bidders?|mediation group)\b",x,re.I) for x in certain)
     outcome=any(re.search(r"\b(?:daily earnings|ad revenue|eCPMs?|ad yield|ARPDAU)\b",x,re.I) and re.search(done,x,re.I) for x in certain)
     if (case.get("partner_case") and route and creative and test and outcome
-            and not re.search(r"\b(?:another app|different app|other title|separate app|other game)\b",t,re.I)):
+            and not re.search(r"\b(?:another app|another game|another title|different app|different game|other title|separate app|other game)\b",t,re.I)):
         hook=f"I read the earlier {app} case on balancing auction growth with creative quality."
         add("Historical quality-controlled auction expansion",hook,
             "The earlier publisher experiment describes reserved demand routes, screened creatives and a measured auction test. The combined interventions do not establish demand-only uplift. The route restriction belongs to the historical strategy, not a verified current agreement. Confirm commercial and creative eligibility before testing incremental demand.",13)
@@ -299,6 +642,9 @@ def action_candidates(case,app):
     if p:=passage(r"\b(?:integrated|implemented|introduced|launched|deployed|tested|rolled out)\b[^.!?]{0,110}\bapp[- ]open ads?\b",r"\b(?:capp?ed|capping|limited|frequency cap|twice a day|two opens per day)\b",r"\b(?:retention|user experience|listener experience|negative reviews)\b"):
         cap="a two-per-day app-open cap" if re.search(r"\b(?:twice a day|two opens per day|two per day|2 per day|twice daily)\b",p,re.I) else "an app-open ad cap"
         add("Historical app-open frequency cap",f"I read how {app} earlier tested {cap}.","The completed experiment explicitly capped app-open ads and monitored user experience.")
+    if case.get("partner_case") and controlled_nonpayer_rollout(case.get("_text",""),app):
+        add("Historical controlled non-payer rewarded rollout",f"I read how {app} previously tested rewarded placements with established non-paying players.",
+            "The measured comparison was ads enabled versus control among a tenure-gated non-payer cohort. It does not establish incremental demand uplift or a result among all players. Preserve existing eligibility and progression economics.",14)
     if p:=passage(r"\b(?:tested|implemented|introduced|enabled|rolled out|launched)\b[^.!?]{0,160}\brewarded (?:video )?(?:ads?|ad placements?|placements?)\b",r"\b(?:non[- ]pay(?:ers?|ing (?:players|users))|free players)\b",r"\b(?:segmentation|cooldown|capping|ad gates|D30\+?)\b"):
         add("Historical segmented rewarded rollout",f"I read how {app} earlier tested rewarded ads for non-paying users with segmentation and frequency controls.","The completed experiment explicitly segmented non-payers with safeguards.",9)
     reward=r"\b(?:voice effects?|effects?|filters?|templates?)\b"
@@ -347,14 +693,24 @@ def action_candidates(case,app):
             and re.search(r"\b(?:than|vs\.?|versus|compared (?:with|to))\b.{0,80}\b(?:didn['’]t opt[ -]in|did not opt[ -]in|non[- ]opt[ -]in|non[- ]viewers?|did not watch|non[- ]watchers?)\b",x,re.I)
             and re.search(r"\b(?:higher|greater|lower|stronger)\b",x,re.I)
             and not re.search(r"\b(?:might|could|would|if|expect|hope|project|predict)\b",x,re.I))),"")
-        intro=any(re.search(r"\b(?:integrated|introduced|launched|rolled out|implemented)\b.{0,65}\brewarded (?:video )?ads?\b",x,re.I)
+        intro=any(re.search(r"\b(?:integrated|introduced|launched|launching|rolled out|implemented|implement)\b.{0,80}\brewarded (?:video )?ads?\b",x,re.I)
                   and re.search(cohort_target,x,re.I) and not re.search(uncertain,x,re.I) for x in parts)
         purchase=bool(re.search(r"\b(?:in[- ]app purchases?|IAP|non[- ]purchasers?|purchase conversion)\b",clean_text,re.I))
         if obs and intro and purchase:
             why="The prior retention comparison used self-selected ad viewers versus non-viewers, so selection bias prevents attributing the difference to ads or a demand source."
-            if re.search(r"\b(?:accounted for|represented|made up|comprised)\s+\d+\s*%\s+of (?:all |total )?rewarded (?:video |ad )?impressions\b",clean_text,re.I):
+            if re.search(r"\b(?:accounted for|represented|made up|comprised)\s+\d+(?:\.\d+)?\s*%\s+of (?:all |total )?rewarded (?:video |ad )?impressions\b",clean_text,re.I):
                 why+=" The reported impression percentage is provider share, not incremental growth."
-            add("Historical opt-in cohort comparison",f"I read how {app} previously assessed opt-in rewarded ads alongside purchases and retention.",why,11)
+            # Name a documented, low-interruption collection placement only
+            # if the case actually links it to the completed rewarded rollout.
+            mailbox=any(re.search(r"\b(?:placed|showed|served|introduced) (?:rewarded )?(?:video )?ads?\b",x,re.I)
+                        and re.search(r"\b(?:mailbox|inbox)\b",x,re.I)
+                        and re.search(r"\b(?:receive|collect)\b",x,re.I)
+                        and not re.search(uncertain,x,re.I) for x in parts)
+            hook=f"I read how {app} previously assessed opt-in rewarded ads alongside purchases and retention."
+            if mailbox:
+                hook=f"I read how {app} previously tested rewarded ads around item collection."
+                why+=" A documented historical mailbox or inbox placement is a test candidate only if it still exists; do not presume current placement or use premium purchase surfaces."
+            add("Historical opt-in cohort comparison",hook,why,11)
     if p:=passage(r"\b(?:tested|trialed|trialled|piloted|experimented with)\b[^.!?]{0,130}\bbidding\b[^.!?]{0,100}\brewarded (?:video|ads?)\b",
                   r"\b(?:randomly (?:split|assigned|allocated)|randomi[sz]ed|random assignment)\b",
                   r"\b(?:control group|control arm)\b(?:(?!\b(?:not|never|instead|without|no)\b)[^.!?]){0,120}\bwaterfall\b",
@@ -548,3 +904,31 @@ def portfolio_metric_proposal(case,identity):
     hook=(f"I read about {owner}'s earlier work on bidding efficiency." if angle=="Historical publisher auction efficiency" else f"I read about {owner}'s earlier work on opt-in rewards and demand diversification.")
     why="The named app appears in a paid-acquisition or introductory passage, while the seller-side results belong to the studio. Neither historical figures nor mediation are verified for the target app today."
     return angle,why,hook,PROPOSALS[angle][1]
+
+
+def anonymous_or_cross_channel_case(case, identity):
+    """Read content, not PDF path or document metadata, proves publisher scope."""
+    if not case.get("partner_case") or case.get("read_mode") not in {"page text","article extract"} or not identity:
+        return None
+    body=re.split(r"(?im)^\s*#{0,6}\s*(?:Related resources|Related case studies|Related stories)\s*$",str(case.get("_text","")),maxsplit=1)[0]
+    # PDF loaders can expose the filename as a document heading. Strip pure
+    # filename lines; a title or URL by itself is not corroboration.
+    body=re.sub(r"(?im)^\s*(?:[^\n]{0,300}\.pdf|(?:case[- ]study|customer[- ]story)\s*[-–—|][^\n]{0,160})\s*$","",body)
+    norm=lambda v:" ".join(re.findall(r"\w+",str(v).casefold()))
+    labels=[identity.get("app",""),identity.get("publisher",""),identity.get("store_self_name",""),identity.get("store_legal_owner","")]
+    for val in labels[:2]:
+        labels.append(re.split(r"[:™®]|\s*[-–—|]\s+",str(val),maxsplit=1)[0])
+    labels=[norm(re.sub(r"(?i)[, .]+(?:pte|inc|limited|ltd|llc|corp|gmbh|pty ltd)\.?$","",str(v)).strip()) for v in labels]
+    normalized=norm(body)
+    named=any(len(v)>=5 and f" {v} " in f" {normalized} " for v in labels)
+    if not named and re.search(r"\b(?:an? (?:unnamed|anonymous|popular|leading|major|well[- ]known|premium|large|international|global|regional|Australian|Indian|European|Asian)(?: [\w-]+){0,5} (?:app|publisher|utility|platform|developer|website)|(?:the|its) (?:weather|news|utility|mobile|gaming) app|(?:a|an) (?:weather|news|utility|mobile|gaming) app)\b",body,re.I):
+        return "anonymous"
+    # Named publisher consolidation can be a genuine success, but its aggregate
+    # cross-channel revenue or CPM is not an exact-app measured outcome.
+    if named and re.search(r"\b(?:web(?:sites?)?|desktop)\b",body,re.I) and re.search(r"\b(?:mobile applications?|mobile apps?|in[- ]app|apps?)\b",body,re.I) and re.search(r"\b(?:consolidat\w*|unif\w*)\b[^.!?]{0,120}\b(?:wrappers?|inventory|digital propert\w+|programmatic)\b",body,re.I) and re.search(r"\b(?:across all|all digital|all (?:their |its )?programmatic|overall programmatic)\b",body,re.I):
+        # Actual separately measured named app intervention is distinct.
+        app=norm(labels[0]) if labels else ""
+        clauses=re.split(r"(?<=[.!?])\s+|\n+",body)
+        if not any(app and f" {app} " in f" {norm(x)} " and re.search(r"\b(?:app[- ]specific|in[- ]app|Android|iOS)\b",x,re.I) and re.search(r"\b(?:increased|grew|lift|improved|tested)\b",x,re.I) and re.search(r"\d+\s*%|\b(?:CPM|ARPDAU|revenue)\b",x,re.I) for x in clauses):
+            return "cross_channel"
+    return None

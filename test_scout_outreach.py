@@ -97,7 +97,7 @@ feed.init(c)
 render_research(st,{"company":"Example Transit"},"company",c)
 c.close()
 """
-        a={"company":"Example Transit","ad_evidence":"https://example.org/app-ads.txt","ad_evidence_at":__import__("gtm_scout_core").now()[:10]}
+        a={"company":"Example Transit","store":"https://play.google.com/store/apps/details?id=com.example.train","ad_evidence":"https://example.org/app-ads.txt","ad_evidence_at":__import__("gtm_scout_core").now()[:10]}
         with tempfile.TemporaryDirectory() as temp,patch.dict(os.environ,{"PUBLISHER_SIGNAL_DB":temp+"/bookmarks.sqlite"}),patch("gtm_scout_feed.apps",return_value={"com.example.train":a}),patch("signal_engine.Desk.research",return_value=brief()) as research:
             at=AppTest.from_string(code).run(timeout=30)
             self.assertFalse(at.exception)

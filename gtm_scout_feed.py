@@ -174,16 +174,23 @@ def parse_sellers(body,system):
 MAX_ABSENT_HISTORY=3000
 
 def compare(previous,current,count,excluded=()):
-    if previous is None:return {"added":[],"removed":[],"changed":[],"returning":[],"pending":{},"absent":{}}
+    if previous is None:return {"added":[],"removed":[],"changed":[],"returning":[],"pending":{},"absent":{},"ineligible_history":[]}
     old=previous["rows"]
     if count<previous["count"]*.70 or len(current)<len(old)*.70:raise ValueError("Large unexpected contraction; preserve prior baseline")
     pending={k:d for k,d in previous.get("pending",{}).items() if k not in excluded}
-    # Retain confirmed formerly public declarations only. A confidential or
-    # intermediary transition immediately discards its tombstone.
+    # Keep only opaque hashes of formerly PUBLIC IDs whose later declaration
+    # is ineligible. Never retain a private-only ID/domain/name. Reappearance
+    # after confidentiality, intermediary or malformed-domain transitions
+    # is not an onboarding or a trustworthy new-domain comparison.
+    ineligible_history=set(previous.get("ineligible_history",[]))
+    ineligible_history.update(set(excluded)&(set(old)|set(previous.get("pending",{}))|set(previous.get("absent",{}))))
+    if len(ineligible_history)>MAX_ABSENT_HISTORY:raise ValueError("Former-public ineligible seller history exceeds cap; preserve prior baseline")
     absent={k:d for k,d in previous.get("absent",{}).items() if k not in excluded}
     added=[];removed=[];changed=[];returning=[]
     for key,d in current.items():
-        if key in pending:
+        if key in ineligible_history:
+            ineligible_history.remove(key);returning.append((key,d))
+        elif key in pending:
             prior_domain=pending.pop(key)
             if prior_domain!=d:changed.append((key,d))
         elif key in absent:
@@ -197,7 +204,7 @@ def compare(previous,current,count,excluded=()):
         if key not in current and key not in excluded:
             pending.pop(key,None);removed.append((key,d));absent[key]=d
     if len(absent)>MAX_ABSENT_HISTORY:raise ValueError("Former-public seller history exceeds cap; preserve prior baseline")
-    return dict(added=added,removed=removed,changed=changed,returning=returning,pending=pending,absent=absent)
+    return dict(added=added,removed=removed,changed=changed,returning=returning,pending=pending,absent=absent,ineligible_history=sorted(ineligible_history))
 def make_card(kind,label,entity,source,observed,**kwargs):
     # Key includes actual source+event identity, not date for repeat sightings.
     card={"kind":kind,"label":label,"company":entity,"source":source,"observed":observed,
@@ -229,19 +236,53 @@ def retire_authorizations(c,source,rows,observed,*,seller=False):
         dirty=True
     if dirty:put(c,"cards",old)
 
+def appointment_identity(x):
+    """Same named sell-side role at the same reviewed publisher source.
+
+    A reposted press release can carry a new URL/date, but is not a new
+    appointment. Keep the original card (and its lead ID / completion state).
+    Different publishers, source hosts, people or materially different roles
+    remain separate. Reappointment to the same role needs manual review.
+    """
+    if x.get("kind")!="Official dated monetization appointment":return None
+    host=urlsplit(x.get("source","")).hostname
+    owner=publisher_key(x.get("company",""))
+    person=" ".join(re.findall(r"\w+",x.get("person","").casefold()))
+    role=x.get("role","").casefold()
+    role=re.sub(r"\b(?:ad[ -]?ops|ad(?:vertising)? operations)\b","ad operations",role)
+    role=re.sub(r"\bmonetisation\b","monetization",role)
+    role=re.sub(r"\b(?:vp|vice president)\b","vice president",role)
+    role=" ".join(re.findall(r"\w+",role))
+    if host and owner and person and role:return (host,owner,person,role)
+    return None
+
 def append_cards(c,new):
     def identity(x):
         kind="job opening" if x["kind"] in JOB_OPENINGS else x["kind"]
         # A reassigned board token cannot merge unrelated publishers.
         return (kind,x["source"],x.get("event",""),x.get("bundle",""),publisher_key(x.get("company")) if kind=="job opening" else "")
     old=cards(c);keys={identity(x):x for x in old}
+    appointments={appointment_identity(x) for x in old}
+    appointments.discard(None)
     for x in new:
         k=identity(x)
-        if k not in keys:old.append(x);keys[k]=x
+        a=appointment_identity(x)
+        if k not in keys:
+            if a and a in appointments:continue
+            old.append(x);keys[k]=x
+            if a:appointments.add(a)
         elif x["kind"] in AUTHORIZATION_KINDS:
             # Supersession is permanent for this original authorization event.
             # A newer trusted runner export must retire that same event in the
             # dashboard too; an old packet cannot revive it.
+            # Seller-lane corroboration of the same direct authorization
+            # must survive trusted checkpoint imports without changing its ID.
+            dest=keys[k]
+            if (x["kind"]=="New direct app-ads authorization" and x.get("seller_source")
+                    and not dest.get("seller_source")
+                    and x.get("relationship")==dest.get("relationship")):
+                for field in ("seller_source","seller_change_origin","authorization_checked_at"):
+                    if x.get(field):dest[field]=x[field]
             retired=x.get("authorization_superseded_at")
             prior=keys[k].get("authorization_superseded_at","")
             if retired and retired>prior:
@@ -276,8 +317,8 @@ def registration_conflict(c,card,*,app_rows=None):
     signal transferred to the new owner. Missing registration is not conflict.
     """
     ident=card.get("bundle","")
-    known=(apps(c) if app_rows is None else app_rows).get(ident,{}) if ident else {}
-    if not known:return ""
+    registrations=apps(c) if app_rows is None else app_rows
+    known=registrations.get(ident,{}) if ident else {}
     owner=publisher_key(card.get("company",""))
     registered=publisher_key(known.get("company",""))
     if owner and registered and owner!=registered:
@@ -287,6 +328,14 @@ def registration_conflict(c,card,*,app_rows=None):
         domain=known.get("domain","")
         if source_domain and domain and source_domain!=domain:
             return "Registered developer website differs from the original authorization domain."
+        # A domain-only card can lose its original owner after a store
+        # registration changes. A shared domain does not by itself prove
+        # ownership changes; exact app qualification still requires that
+        # the refreshed listing and source agree.
+        domain_owners={publisher_key(a.get("company","")) for a in registrations.values()
+                       if source_domain and a.get("domain")==source_domain}
+        if not ident and domain_owners and owner and owner not in domain_owners:
+            return "Registered developer domain no longer matches the original publisher; verify authorization scope."
     return ""
 
 def contacted(c):
@@ -458,7 +507,7 @@ def run_daily(c,net=None,clock=None,max_checks=8):
             payload=n.get(w["url"],FEED_BYTES) if isinstance(n,core.Net) else n.get(w["url"])
             rows,count,excluded=parse_sellers(payload,w["system"])
             delta=compare(prior,rows,count,excluded)
-            fresh=dict(rows=rows,count=count,pending=delta["pending"],absent=delta["absent"],at=stamp(now))
+            fresh=dict(rows=rows,count=count,pending=delta["pending"],absent=delta["absent"],ineligible_history=delta["ineligible_history"],at=stamp(now))
             events=[]
             # New domain declarations are research leads; exact app joins are separate.
             for k,d in delta["added"][:100]:
@@ -473,6 +522,8 @@ def run_daily(c,net=None,clock=None,max_checks=8):
             # Exact join only for registered store-linked domain with a new public ID.
             pending_joins=dict(prior.get("pending_joins",{})) if prior else {}
             first_seen=dict(prior.get("pending_join_dates",{})) if prior else {}
+            origins=dict(prior.get("pending_join_origins",{})) if prior else {}
+            join_attempts=dict(prior.get("join_attempts",{})) if prior else {}
             # Old checkpoints may lack observation dates. Recover only from
             # exact earlier declaration cards; never relabel an undated old
             # seller as newly discovered. A discovery can remain pending
@@ -482,8 +533,12 @@ def run_daily(c,net=None,clock=None,max_checks=8):
                     ck=card.get("event")
                     if ck in pending_joins and card.get("company")==pending_joins[ck] and ck not in first_seen:
                         first_seen[ck]=card.get("observed","")
-            for k,d in delta["added"]:
-                pending_joins[k]=d;first_seen[k]=stamp(now)
+            for origin in ("added","changed"):
+                for k,d in delta[origin]:
+                    pending_joins[k]=d;first_seen[k]=stamp(now);origins[k]=origin
+                    # A different developer domain is a separate match, not a
+                    # continuation of exhausted checks against the old domain.
+                    join_attempts={ak:v for ak,v in join_attempts.items() if not ak.startswith(k+":")}
             def fresh_join(k,d):
                 try:age=now-datetime.fromisoformat(first_seen[k]).timestamp()
                 except (KeyError,TypeError,ValueError,OverflowError):return False
@@ -493,7 +548,6 @@ def run_daily(c,net=None,clock=None,max_checks=8):
                 return (rows.get(k)==d or delta["pending"].get(k)==d) and 0<=age<=30*DAY
             pending_joins={k:d for k,d in pending_joins.items() if fresh_join(k,d)}
             changed={k:d for k,d in pending_joins.items() if rows.get(k)==d}
-            join_attempts=dict(prior.get("join_attempts",{})) if prior else {}
             import scout_appads
             groups=scout_appads.groups(c,__import__("gtm_scout_feed"))
             for host, owners in groups.items():
@@ -524,23 +578,42 @@ def run_daily(c,net=None,clock=None,max_checks=8):
                 if source not in joins["checked"]:joins["checked"].append(source)
                 # The three-match limit counts successful comparable reads,
                 # not transient network failures or blocked requests.
+                # A shared cached successful read may predate this seller
+                # change. Do not join or exhaust attempts with earlier proof.
+                matching={k for k in matching if datetime.fromisoformat(checked_at).timestamp()>=datetime.fromisoformat(first_seen[k]).timestamp()}
                 for k in matching:join_attempts[k+":"+join_key]=join_attempts.get(k+":"+join_key,0)+1
                 existing=cards(c)
                 for k in sorted(matching & p.keys()):
                     join_attempts[k+":"+join_key]=3
                     # A direct-lane observation of this account/domain is
                     # already one opportunity. Do not add a duplicate card.
-                    if any(x.get("source")==source and x.get("event")==k and x.get("kind") in {"New exact app-domain authorization","New publisher-domain authorization","New direct app-ads authorization"} for x in existing+events):continue
+                    duplicates=[x for x in existing+events if x.get("source")==source and x.get("event")==k and x.get("kind") in AUTHORIZATION_KINDS]
+                    if duplicates:
+                        # The shared direct lane can emit first, even during
+                        # this very seller join. Attach the verified seller
+                        # lineage to that *same* still-active card; otherwise
+                        # a later comparable seller-domain change cannot
+                        # retire it. Never revive retired or mismatched scope.
+                        for x in duplicates:
+                            if (x.get("kind")=="New direct app-ads authorization"
+                                    and not x.get("authorization_superseded_at") and not x.get("seller_source")
+                                    and x.get("relationship")==p[k]
+                                    and publisher_key(x.get("company",""))==publisher_key(a["company"])
+                                    and x.get("bundle","")== (app_id if unique else "")):
+                                x.update(seller_source=w["url"],seller_change_origin=origins.get(k,"added"),authorization_checked_at=checked_at)
+                                append_cards(c,[x])
+                        continue
                     for ident,owner in owners:
                         owner["ad_evidence"]=source;owner["ad_evidence_at"]=checked_at
                         app_rows[ident]=owner
-                    events.append(make_card("New exact app-domain authorization" if unique else "New publisher-domain authorization",w["label"],a["company"],source,first_seen[k],event=k,authorization_checked_at=checked_at,app=a["app"] if unique else "",bundle=app_id if unique else "",store=a["store"] if unique else "",seller_source=w["url"],relationship=p[k],programmatic_evidence=source,scope="Developer-domain authorization only; "+("app identity is store-linked, not proof of app-specific integration." if unique else "multiple store-linked apps, so select the exact app before outreach."),reason=f"Seller declaration first observed {first_seen[k][:10]}; exact ad-system/ID authorization in developer app-ads.txt checked {checked_at[:10]}. Actual onboarding date, live demand and placement are unconfirmed."))
+                    events.append(make_card("New exact app-domain authorization" if unique else "New publisher-domain authorization",w["label"],a["company"],source,first_seen[k],event=k,authorization_checked_at=checked_at,seller_change_origin=origins.get(k,"added"),app=a["app"] if unique else "",bundle=app_id if unique else "",store=a["store"] if unique else "",seller_source=w["url"],relationship=p[k],programmatic_evidence=source,scope="Developer-domain authorization only; "+("app identity is store-linked, not proof of app-specific integration." if unique else "multiple store-linked apps, so select the exact app before outreach."),reason=f"Seller {'domain change' if origins.get(k)=='changed' else 'declaration'} first observed {first_seen[k][:10]}; exact ad-system/ID authorization in developer app-ads.txt checked {checked_at[:10]}. Actual onboarding date, live demand and placement are unconfirmed."))
             # Keep bounded pending joins so newly tracked apps can be connected later.
             # Prefer candidates with a reviewed store-linked domain if the
             # bounded join queue overflows. Retain original observation dates.
             registered_domains=set(groups)
             fresh["pending_joins"]=dict(sorted(pending_joins.items(),key=lambda pair:(pair[1] in registered_domains,first_seen[pair[0]],pair[0]))[-1000:])
             fresh["pending_join_dates"]={k:first_seen[k] for k in fresh["pending_joins"]}
+            fresh["pending_join_origins"]={k:origins.get(k,"added") for k in fresh["pending_joins"]}
             fresh["join_attempts"]={key:v for key,v in join_attempts.items() if key.split(":",1)[0] in fresh["pending_joins"]}
             with c:
                 if prior:retire_authorizations(c,w["url"],rows,stamp(now),seller=True)
@@ -746,15 +819,29 @@ def check_jobs(c,net,board,clock=None):
         c.execute("delete from scout_state where k=?",(key+":missing",))
     return "compared" if same else "baseline"
 
-def appointment(body,title,company):
+def appointment_details(body,title,company,day="",as_of=None):
     """Require a named role explicitly announced; title must also name the person."""
-    role=r"(?:(?:Senior |Global |Regional )?(?:Head|Director|Manager|Vice President|VP|Lead|Chief)(?: of| for)? (?:Ad(?:vertising)? (?:Moneti[sz]ation|Operations|Sales|Technology|Tech)|Programmatic(?: Advertising| Sales)?|Moneti[sz]ation|AdTech)|Managing Director,? Advanced Advertising|(?:Senior )?Vice President(?: of)? Ad Tech)"
+    role=r"(?i:(?:(?:Senior |Global |Regional )?(?:Head|Director|Manager|Vice President|VP|Lead|Chief)(?: of| for)? (?:Ad(?:vertising)?[ -]?(?:Moneti[sz]ation|Ops|Operations|Sales|Technology|Tech)|Programmatic(?: Advertising| Sales)?|Moneti[sz]ation|AdTech)|(?:Senior |Global |Regional )?(?:Ad(?:vertising)?[ -]?(?:Moneti[sz]ation|Ops|Operations|Revenue|Yield)|Programmatic Advertising) (?:Manager|Lead|Director|Specialist|Head)|Managing Director,? Advanced Advertising|(?:Senior )?Vice President(?: of)? Ad Tech))"
     person=r"[A-Z][a-zA-ZÀ-ÖØ-öø-ÿ’'\-]{1,39}(?:\s+[A-Z][a-zA-ZÀ-ÖØ-öø-ÿ’'\-]{1,39}){1,3}"
-    for pattern in (r"(?<!\w)(?i:"+re.escape(company)+r")\s+(?i:(?:has\s+)?(?:appointed|appoints|named|names|promoted|promotes|announced the appointment of))\s+(?P<name>"+person+r")\s+(?i:as |to(?: the role of)? )(?P<role>"+role+r")\b",
-                    r"\b(?P<name>"+person+r")\s+(?i:joins|joined)\s+"+re.escape(company)+r"\s+(?i:as)\s+(?P<role>"+role+r")\b"):
+    for pattern in (r"(?<!\w)(?i:"+re.escape(company)+r")\s+(?i:(?:has\s+)?(?:appointed|appoints|hired|hires|named|names|promoted|promotes|announced the appointment of))\s+(?P<name>"+person+r")\s+(?i:as |to(?: the role of)? )(?P<role>"+role+r")\b",
+                    r"\b(?P<name>"+person+r")\s+(?i:joins|joined)\s+(?i:"+re.escape(company)+r")\s+(?i:as)\s+(?P<role>"+role+r")\b"):
         for m in re.finditer(pattern,body):
             name,designation=m["name"],m["role"]
             if name.casefold() not in title.casefold() or BUYER_ROLE_RE.search(designation):continue
+            # A new article can recap old hires, or the matched role may
+            # be only the prefix of a buyer-side title. Inspect the whole
+            # event clause, not just the regex capture.
+            from scout_discovery import HISTORICAL, fresh_event_dates, explicit_event_dates
+            prefix=re.split(r"[.!?]\s+|[;\r\n]+",body[:m.start()])[-1][-180:]
+            suffix=re.split(r"[.!?]\s+|[;\r\n]+",body[m.end():],maxsplit=1)[0][:180]
+            # Future effective dates are handled independently by the
+            # appointment-start parser; they are not completed hire dates.
+            date_suffix=re.split(r"\b(?:effective|taking effect|will join|will start|will begin)\b",suffix,maxsplit=1,flags=re.I)[0]
+            clause=prefix+m.group(0)+date_suffix
+            if BUYER_ROLE_RE.search(designation+suffix) or re.search(HISTORICAL,clause,re.I):continue
+            if re.search(r"\b(?:not|never|may|might|could|would|if|plans? to|hopes? to|seeking|vacancy|open role|candidate for|former|ex-)\b",clause,re.I):continue
+            if day and not fresh_event_dates(clause,day,as_of):continue
+            dates=list(explicit_event_dates(clause)) if day else []
             if not publisher_ad_role(designation):
                 # Bare monetization titles can refer to subscriptions, IAP
                 # or payment products. Only accept an explicit responsibility
@@ -765,8 +852,12 @@ def appointment(body,title,company):
                 if not re.search(r"\b(?:lead|oversee|manage|responsible for|focused on)\b[^.!?]{0,90}?\b(?:ad(?:vertising)? (?:moneti[sz]ation|operations|revenue|sales|technology|yield)|programmatic advertising)\b",local,re.I):
                     remit=r"\b(?:"+re.escape(name)+"|"+re.escape(name.split()[0])+r")\b[^.!?]{0,90}?\b(?:lead|oversee|manage|responsible for|head)\b[^.!?]{0,90}?\b(?:ad(?:vertising)? (?:moneti[sz]ation|operations|revenue|sales|technology|yield)|programmatic advertising)\b"
                     if not re.search(remit,body,re.I):continue
-            return name,designation
+            return name,designation,min(dates).isoformat() if dates else ""
     return None
+
+def appointment(body,title,company):
+    match=appointment_details(body,title,company)
+    return match[:2] if match else None
 
 def appointment_start_precision(body,name,publication_date):
     """Retain exact dates only when directly tied to the named appointment.
@@ -839,6 +930,10 @@ def fresh_signal(x,today=None):
     try:
         day=date.fromisoformat((x.get("publication_date") or x.get("observed",""))[:10])
         if day>today:return False
+        if x.get("kind") in {"Verified app discovery","Official dated monetization appointment"} and x.get("signal_event_date"):
+            actual=date.fromisoformat(x["signal_event_date"])
+            if actual>day or not 0<=(today-actual).days<=30:return False
+            day=actual
         start=x.get("effective_month","")
         if start and re.fullmatch(r"\d{4}-\d{2}",start):
             first=date.fromisoformat(start+"-01")
@@ -919,7 +1014,7 @@ def check_news(c,net,watch,clock=None):
             except (ValueError,TypeError):day=datetime.fromisoformat(dated.replace("Z","+00:00")).date().isoformat()
             if not core.recent(day) or urlsplit(public_url(link)).hostname!=h or link in seen:continue
         except (ValueError,TypeError):continue
-        if not re.search(r"\b(?:monetization|monetisation|ad revenue|advertising|programmatic|partnership|appoint(?:s|ed|ment)?|names|named|promot(?:es|ed|ion)|join(?:s|ed)|launch(?:es|ed)?|funding|quarterly)\b",title,re.I):continue
+        if not re.search(r"\b(?:monetization|monetisation|ad revenue|advertising|programmatic|partnership|appoint(?:s|ed|ment)?|names|named|promot(?:es|ed|ion)|hir(?:es|ed|ing)|join(?:s|ed)|launch(?:es|ed)?|funding|quarterly)\b",title,re.I):continue
         if reads>=3:break
         reads+=1
         try:
@@ -933,21 +1028,21 @@ def check_news(c,net,watch,clock=None):
         new_seen.add(link)
         company=watch["company"]
         if len(company)<4 or not re.search(r"\b"+re.escape(company)+r"\b",body,re.I):continue
-        if not re.search(r"\b(?:ad revenue|ad monetization|ad monetisation|programmatic|advertising revenue|ad demand|ad operations|advertising partnership|ad tech)\b",body,re.I):continue
+        if not re.search(r"\b(?:ad revenue|ad monetization|ad monetisation|programmatic|advertising revenue|ad demand|ad[ -]?(?:ops|operations)|advertising partnership|ad tech)\b",body,re.I):continue
         # No name extraction from ambiguous prose or titles. The official
         # dated article supplies the role and exact source for a human/current
         # employment verification step.
         role="Ad monetization / programmatic"
         match=ROLE_RE.search(body)
         if match:role=match[0]
-        appointed=appointment(body,title,company)
+        appointed=appointment_details(body,title,company,day,core.now()[:10])
         if appointed:
-            name,designation=appointed
+            name,designation,event_day=appointed
             start=appointment_start_precision(body,name,day)
             uncertain=uncertain_appointment_start(body,name,start)
-            events.append(make_card("Official dated monetization appointment",company,company,link,stamp(t),event=day,role=designation,person=name,reason=f"Official announcement dated {day}; verify actual start and current role before contacting.",publication_date=day,effective_month=start[:7],effective_date=start if len(start)==10 else "",effective_uncertain="yes" if uncertain else ""))
+            events.append(make_card("Official dated monetization appointment",company,company,link,stamp(t),event=day,role=designation,person=name,reason=f"Official announcement dated {day}; verify actual start and current role before contacting.",publication_date=day,signal_event_date=event_day,effective_month=start[:7],effective_date=start if len(start)==10 else "",effective_uncertain="yes" if uncertain else ""))
         else:
-            if re.search(r"\b(?:appointed|appoints|promoted|promotes|joins|joined|appointment of)\b",title,re.I):continue
+            if re.search(r"\b(?:appointed|appoints|hired|hires|hiring|promoted|promotes|joins|joined|appointment of)\b",title,re.I):continue
             fact=commercial_news_fact(body,company,day)
             if not fact:continue
             events.append(make_card("Recent official commercial news",company,company,link,stamp(t),event=day,role=role,reason=f"{title[:160]} ({day}). Publisher-led advertising change identified in article; verify exact app, current decision-maker and realized monetization.",publication_date=day,programmatic_evidence=link))

@@ -89,6 +89,10 @@ def validate_state(k,d):
         for key,entry in d.items():
             if not re.fullmatch(r"[a-f0-9]{64}",key) or not isinstance(entry,dict) or lead_id(entry.get("card",{}))!=key:raise ValueError("Invalid completed lead")
             validate_state("cards",[entry["card"]])
+            if "registered_owner_at_completion" in entry:
+                owner=entry["registered_owner_at_completion"]
+                if not isinstance(owner,str) or len(owner)>250 or (owner and publisher_key(owner)!=owner):
+                    raise ValueError("Invalid completed lead owner snapshot")
     if k=="run_request":
         if set(d)!={"version","requested"} or d["version"]!=1 or type(d["requested"]) not in (float,int) or not 0<d["requested"]<=time.time()+60:raise ValueError("Invalid run request")
     if k=="queued_seller_links":
@@ -125,8 +129,12 @@ def validate_state(k,d):
             if not isinstance(values,dict) or len(values)>maximum:raise ValueError("Invalid seller snapshot history")
             for key,domain in values.items():
                 if not re.fullmatch(r"[a-f0-9]{64}",key) or not feed.valid_domain(domain):raise ValueError("Invalid hash or domain")
+        ineligible=d.get("ineligible_history",[])
+        if not isinstance(ineligible,list) or len(ineligible)>feed.MAX_ABSENT_HISTORY or any(not isinstance(key,str) or not re.fullmatch(r"[a-f0-9]{64}",key) for key in ineligible) or len(set(ineligible))!=len(ineligible) or set(ineligible)&(set(d["rows"])|set(d.get("pending",{}))|set(d.get("absent",{}))):raise ValueError("Invalid formerly public ineligible seller history")
         dates=d.get("pending_join_dates",{})
         if not isinstance(dates,dict) or not set(dates)<=set(d.get("pending_joins",{})):raise ValueError("Invalid seller join date history")
+        origins=d.get("pending_join_origins",{})
+        if not isinstance(origins,dict) or not set(origins)<=set(d.get("pending_joins",{})) or any(v not in ("added","changed") for v in origins.values()):raise ValueError("Invalid seller join origin history")
         for when in dates.values():
             try:
                 dt=datetime.fromisoformat(when)
@@ -272,6 +280,9 @@ def lead_view(x):
         signal=f"First observed developer-domain authorization linked to {x.get('label','a demand partner')}; actual start date, per-app integration and live demand not confirmed."
         pitch="Explore whether TapMind can add distinct demand to their existing programmatic setup."
         priority="New demand signal"
+        if x.get("seller_change_origin")=="changed":
+            signal=f"Observed seller domain change for {x.get('label','a demand partner')}, corroborated by the current developer-domain app-ads.txt. Not proof of new onboarding, per-app integration or live demand."
+            priority="Changed seller domain"
     elif kind=="New direct app-ads authorization":
         signal=x.get("reason","New public developer-domain advertising authorization; live mediation unconfirmed.")
         pitch="Confirm whether this authorization is active, then explore incremental demand on eligible existing inventory."
@@ -329,6 +340,12 @@ def completed_scope(c,x):
     bundle,owners=keys(x)
     for entry in feed.get(c,"completed_leads",{}).values():
         prior,prior_owners=keys(entry["card"])
+        # A completed lead belongs to the owner at completion, not a future
+        # acquirer of that app. Keep the exact app held while leaving the
+        # new owner's unrelated portfolio available for qualification.
+        if "registered_owner_at_completion" in entry:
+            prior_owners={v for v in (publisher_key(entry["card"].get("company","")),
+                entry["registered_owner_at_completion"]) if v}
         if (bundle and bundle==prior) or owners.intersection(prior_owners):return True
     return False
 
@@ -342,7 +359,9 @@ def set_completed(c,x,done):
     key=lead_id(x)
     if done:
         if key not in items and len(items)>=5000:raise ValueError("Completed archive capacity reached. Undo old entries first.")
-        items[key]={"card":x,"completed_at":core.now()}
+        registered=feed.apps(c).get(x.get("bundle",""),{})
+        items[key]={"card":x,"completed_at":core.now(),
+                    "registered_owner_at_completion":publisher_key(registered.get("company",""))}
     else:items.pop(key,None)
     feed.put(c,"completed_leads",items)
 
@@ -447,6 +466,15 @@ def render_research(st,x,key,c=None):
         st.info(feed.CONTACTED_LABEL+" — no draft." if feed.previously_contacted(c,target,target) or feed.previously_contacted(c,x.get("company",""),x.get("bundle","")) else "Already contacted / on hold — verify owner and timing. No draft.")
         return
     exact_target=explicit_target(target)
+    # An operator-selected app inherits the original publisher or supply
+    # signal only while its current registered owner/domain agrees. A
+    # company-level card may still be valid for another sibling, even if
+    # this previously selected bundle was transferred.
+    if c is not None and exact_target:
+        target_conflict=feed.registration_conflict(c,dict(x,bundle=exact_target))
+        if target_conflict:
+            st.info("Hold · "+target_conflict+" Select another verified app or review the new owner in Analyze; no outreach draft.")
+            return
     # Confirmation belongs to a specific entered app, not just the publisher
     # lead. A sibling app must never inherit the prior app's manually entered
     # DAU or date. Aliases for the same exact ID share the same widget key.
@@ -520,6 +548,11 @@ def render_research(st,x,key,c=None):
     if c is not None and (is_completed(c,dict(company=identity.get("publisher",""),bundle=store_id(identity))) or feed.prospect_hold(c,identity.get("publisher",""),target)):
         st.info(feed.CONTACTED_LABEL+" — no draft." if feed.previously_contacted(c,identity.get("publisher",""),store_id(identity)) else "Resolved app or publisher was already contacted / is on hold — verify owner and timing. No draft.")
         return
+    if c is not None and store_id(identity):
+        target_conflict=feed.registration_conflict(c,dict(x,bundle=store_id(identity)))
+        if target_conflict:
+            st.info("Hold · "+target_conflict+" Review the newly registered owner or domain in Analyze; no outreach draft.")
+            return
     # The same publisher may acquire a fresh signal while a research panel
     # stays open. Use the authoritative feed's related events just as the
     # automatic shortlist does. A cached result cannot turn new evidence
@@ -601,13 +634,14 @@ def render_daily_feed(st,c,p,advanced=False,shared=None):
         if conflict:
             return {"status":"hold","qualification":"Hold · "+conflict,
                     "draft_reason":"Review the exact app in Analyze before using any earlier outreach."}
-        prepared=auto_matching(auto_records,x,publisher_key,resolved_bundle=candidate_bundle(c,x,publisher_key,app_rows=app_rows),related_signals=draft_signals)
+        prepared=auto_matching(auto_records,x,publisher_key,resolved_bundle=candidate_bundle(c,x,publisher_key,app_rows=app_rows),related_signals=draft_signals,conflicted_signals=conflicted_signals,authoritative_signals=all_signals)
         if prepared and is_completed(c,dict(x,bundle=prepared.get("bundle",""))):
             return {"status":"hold","qualification":feed.CONTACTED_LABEL if feed.previously_contacted(c,x.get("company",""),prepared.get("bundle","")) else "Existing relationship / on hold","draft_reason":"Verify owner and timing; no outreach draft."}
         return prepared
     from scout_priority import evaluate
+    conflicted_signals=tuple(x for x in all_signals if feed.registration_conflict(c,x,app_rows=app_rows))
     ranking_signals=tuple(x for x in opportunities if not feed.registration_conflict(c,x,app_rows=app_rows))
-    draft_signals=ranking_signals+tuple(x for x in archive if x.get("authorization_superseded_at") and not feed.registration_conflict(c,x,app_rows=app_rows))
+    draft_signals=ranking_signals+tuple(x for x in archive if (x.get("authorization_superseded_at") or x.get("closed_observed")) and not feed.registration_conflict(c,x,app_rows=app_rows))
     def assessment(x):
         bundle=candidate_bundle(c,x,publisher_key,app_rows=app_rows)
         return evaluate(x,ranking_signals,bundle=bundle,app_domain=app_rows.get(bundle,{}).get("domain",""))

@@ -28,7 +28,12 @@ def kind_info(x):
 
 def age(x,today):
     try:
-        return (today-date.fromisoformat((x.get("publication_date") or x.get("observed",""))[:10])).days
+        source_day=date.fromisoformat((x.get("publication_date") or x.get("observed",""))[:10])
+        if x.get("kind") in {"Verified app discovery","Official dated monetization appointment"} and x.get("signal_event_date"):
+            event_day=date.fromisoformat(x["signal_event_date"])
+            if event_day>source_day:return 999
+            source_day=event_day
+        return (today-source_day).days
     except (ValueError,TypeError):return 999
 
 def origin(url):

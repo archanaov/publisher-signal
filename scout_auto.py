@@ -67,7 +67,8 @@ def exact_id(value):
 
 def candidate_bundle(c,x,publisher_key,*,app_rows=None):
     bundle=x.get("bundle")
-    if exact_id(bundle):return "" if feed.registration_conflict(c,x,app_rows=app_rows) else bundle
+    if feed.registration_conflict(c,x,app_rows=app_rows):return ""
+    if exact_id(bundle):return bundle
     owner=publisher_key(x.get("company",""))
     if not owner:return ""
     # A company signal can be applied automatically only to a unique
@@ -75,18 +76,23 @@ def candidate_bundle(c,x,publisher_key,*,app_rows=None):
     # are ambiguous; ask the operator which app instead.
     import gtm_scout_core as core
     domain=authorization_host(x)
-    matches=[ident for ident,a in (feed.apps(c) if app_rows is None else app_rows).items()
+    # Missing/expired ad evidence on another known app does not make
+    # that app nonexistent or establish the appointment's intended scope.
+    # Count all exact registered owner/domain choices before qualifying any.
+    matches=[(ident,a) for ident,a in (feed.apps(c) if app_rows is None else app_rows).items()
              if exact_id(ident) and publisher_key(a.get("company",""))==owner
-             and a.get("ad_evidence") and core.recent(a.get("ad_evidence_at",""))
+             and target_matches(ident,{"source":a.get("store","")})
              and (not domain or a.get("domain")==domain)]
-    return matches[0] if len(matches)==1 else ""
+    if len(matches)!=1:return ""
+    ident,a=matches[0]
+    return ident if a.get("ad_evidence") and core.recent(a.get("ad_evidence_at","")) else ""
 
 def registered_choices(c,x,publisher_key):
     """Show verified exact store/owner choices for a publisher-level card.
     These are previously registered listings, not proof of current ads or DAU.
     Never select a sibling automatically just because it has the largest audience.
     """
-    if x.get("bundle"):return {}
+    if x.get("bundle") or feed.registration_conflict(c,x):return {}
     import gtm_scout_core as core
     owner=publisher_key(x.get("company",""))
     domain=authorization_host(x)
@@ -217,8 +223,13 @@ def execute(c,change,*,research=None,ready=None):
             blocked=True
         with change():
             with c:
-                from gtm_scout_tab import is_completed
-                if feed.registration_conflict(c,card):
+                from gtm_scout_tab import is_completed,lead_id
+                current_signals=feed.cards(c)+feed.legacy_cards(c)
+                source=next((x for x in current_signals if lead_id(x)==key),None)
+                if source is None or not feed.actionable(source) or not feed.fresh_signal(source):
+                    value={"status":"hold","qualification":"Hold · original opportunity is no longer current",
+                           "draft_reason":"The original signal closed, changed, expired or disappeared during research. No outreach draft."}
+                elif feed.registration_conflict(c,card):
                     value={"status":"hold","qualification":"Hold · "+feed.registration_conflict(c,card),
                            "draft_reason":"Exact ownership or domain changed during research; no outreach draft."}
                 elif is_completed(c,card):
@@ -231,11 +242,12 @@ def execute(c,change,*,research=None,ready=None):
 # A draft is a dated research snapshot, not permanent qualification.
 MAX_DRAFT_AGE=7*DAY
 
-def matching(records,x,publisher_key,*,resolved_bundle="",now=None,related_signals=()):
+def matching(records,x,publisher_key,*,resolved_bundle="",now=None,related_signals=(),conflicted_signals=(),authoritative_signals=None):
     pub=publisher_key(x.get("company",""))
     bundle=x.get("bundle") or resolved_bundle
     now=time.time() if now is None else now
-    for row in records.values():
+    from gtm_scout_tab import lead_id
+    for record_key,row in records.items():
         if not pub or row["publisher"]!=pub:continue
         if bundle and row["bundle"]!=bundle:continue
         def hold(reason):
@@ -244,14 +256,40 @@ def matching(records,x,publisher_key,*,resolved_bundle="",now=None,related_signa
         if not exact_id(bundle):
             return hold("select the exact app; earlier publisher research is not app qualification")
         if row["status"]=="ready":
+            if authoritative_signals is not None and record_key!="manual":
+                original=next((item for item in authoritative_signals if lead_id(item)==record_key),None)
+                today=datetime.fromtimestamp(now,timezone.utc).date()
+                if original is None:
+                    return hold("original research signal is no longer present")
+                if not feed.actionable(original) or not feed.fresh_signal(original,today):
+                    if original.get("closed_observed"):
+                        return hold("original monetization opening is now closed; confirm the current opportunity")
+                    if original.get("authorization_superseded_at"):
+                        return hold("earlier supply authorization no longer matches a comparable read")
+                    return hold("original research signal is no longer current")
+                if upcoming_appointment(original,today):
+                    return hold("announced appointment has not started; confirm actual start and current role")
             if upcoming_appointment(x,datetime.fromtimestamp(now,timezone.utc).date()):
                 return hold("announced appointment has not started; confirm actual start and current role")
             if now-row["at"]>MAX_DRAFT_AGE:
                 return hold("prior research is over seven days old")
+            # Do not re-use a draft from an invalidated authorization when
+            # the active card represents a different signal for the same app.
+            for signal in conflicted_signals:
+                if lead_id(signal)==record_key:
+                    return hold("original signal has conflicting registered ownership or authorization scope")
             # A higher-ranked old card may hide a newer related event under
             # the publisher deduplication UI. Never let that old card keep a
             # ready draft visible merely because it was observed earlier.
             for signal in (x,*related_signals):
+                # A closure of the specific signal that justified a draft
+                # invalidates it, even if another older event is still active.
+                # Unrelated closed job ads are not evidence against the app.
+                original=(lead_id(signal)==record_key or signal is x or
+                          (record_key=="manual" and all(signal.get(k)==x.get(k) for k in
+                           ("kind","source","event","company"))))
+                if original and signal.get("closed_observed"):
+                    return hold("original monetization opening is now closed; confirm the current opportunity")
                 if signal is not x:
                     if publisher_key(signal.get("company",""))!=pub:continue
                     if signal.get("bundle") and signal["bundle"]!=bundle:continue

@@ -91,7 +91,7 @@ class Hiring(unittest.TestCase):
         self.assertIsNone(f.appointment("Publisher 1 appointed Jane Smith as Head of Monetization. Another unit grew ad revenue.",title,"Publisher 1"))
         self.assertEqual(f.appointment("Publisher 1 appointed Jane Smith as Head of Monetization. Jane will oversee ad monetization.",title,"Publisher 1"),("Jane Smith","Head of Monetization"))
     def test_detached_start_and_uncertain_future_hold(self):
-        today=date.today()
+        today=date.fromisoformat(core.now()[:10])
         day=(today+timedelta(days=10)).isoformat()
         text="Publisher 1 announced the appointment of Jane Smith as Head of Ad Monetization. The appointment takes effect on "+day+"."
         self.assertEqual(f.appointment_start_precision(text,"Jane Smith",today.isoformat()),day)

@@ -9,6 +9,9 @@ from urllib.parse import urlsplit,parse_qs
 _MONTH=r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
 _DATES=re.compile(r"(?im)^[ \t]*("+_MONTH+r"\s+\d{1,2},?\s+20\d{2}|\d{1,2}\s+"+_MONTH+r"\s+20\d{2})[ \t]*$")
 _ADS=re.compile(r"\b(?:ads?|adverts?|advertisements?|advertising)\b",re.I)
+# Acquisition advertising outside the app is not its publisher-side inventory.
+# Scope this exclusion to the complaint sentence, preserving separate in-app issues.
+_EXTERNAL_ACQUISITION=re.compile(r"\b(?:ads? (?:for|promoting) (?:this|the|your|their|that) (?:app|game)|advertis(?:ed|ing|ements?) (?:to me )?for (?:this|the|your|their|that) (?:app|game)|(?:retarget(?:ing|ed)|re[- ]?engagement) ads?|(?:ads?|advertis\w+)\b[^.!?]{0,90}\b(?:on (?:other|every other) apps?|on social media|on other games?|elsewhere|outside (?:this|the) (?:app|game)))\b",re.I)
 _POSITIVE=re.compile(r"\b(?:ads? (?:are|is) not (?:annoying|intrusive|disruptive)|no (?:issues?|problems?) with (?:the )?ads|ads? (?:do not|don't|don’t) (?:interrupt|annoy|disrupt)|no longer (?:see|have|experience|hear)|not (?:too many|loud|intrusive))\b",re.I)
 _RESOLVED=re.compile(r"\b(?:we (?:have |already )?(?:fixed|resolved|removed|corrected)|(?:issue|problem|bug) (?:has been|is now|was) (?:fixed|resolved|corrected))\b",re.I)
 _ACK=re.compile(r"\b(?:feedback|concern|sorry|apologi[sz]\w*|thank\w*|understand|report\w*|appreciate|we (?:know|recognize|recognise))\b",re.I)
@@ -76,7 +79,7 @@ def _families(text, *, reply=False):
     # ad context local to the same or immediately adjacent sentence.
     sent=[s.strip() for s in re.split(r"(?<=[.!?])\s+|[\r\n]+",text) if s.strip()]
     for n,s in enumerate(sent):
-        if len(s)>650 or not _ADS.search(s) or _POSITIVE.search(s):continue
+        if len(s)>650 or not _ADS.search(s) or _POSITIVE.search(s) or _EXTERNAL_ACQUISITION.search(s):continue
         local=' '.join(sent[max(0,n-1):n+2])
         # A different issue later in the review cannot establish ad causation.
         for family,spec in FAMILIES.items():

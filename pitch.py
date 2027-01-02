@@ -1,7 +1,7 @@
 import re
-from case_actions import offerwall_headline, action_candidates, PROPOSALS, publisher_screen_rule_case, publisher_title_collision, portfolio_metric_scope, portfolio_metric_proposal, footnote_banner_scope, explicit_shared_brand_portfolio
+from case_actions import scoped_revenue_route, board_game_store_alias, scoped_experiment, app_channel_scope, offerwall_headline, action_candidates, PROPOSALS, publisher_screen_rule_case, publisher_title_collision, portfolio_metric_scope, portfolio_metric_proposal, footnote_banner_scope, explicit_shared_brand_portfolio
 from store_review_reasoning import review_opportunities
-from opportunity_reasoning import current_objectives, compare_opportunities, publisher_no_ads_policy, inventory_adjudication
+from opportunity_reasoning import historical_metric_scope, current_objectives, compare_opportunities, publisher_no_ads_policy, inventory_adjudication
 
 MARKETS = ("India", "Brazil", "Indonesia", "Japan", "Mexico", "United States", "Latin America", "South Korea", "Saudi Arabia")
 DEMAND="TapMind brings programmatic demand alongside direct budgets from agencies and brands."
@@ -107,6 +107,27 @@ def product_ad_guard(identity):
        "without increasing ad frequency")
 
 
+
+def named_experiment_text(case,app):
+    """An unnamed sibling experiment cannot establish this app's own auction.
+    Preserve separately named placement evidence, omit the ambiguous sentence
+    and immediately following bidder-experiment references."""
+    body=str(case.get("_text",""))
+    target=re.split(r"[:™®]|\s+[-–—|]\s+",app,1)[0].strip()
+    if len(target)<5:return body
+    if not re.search(r"(?<!\w)"+re.escape(target)+r"(?!\w)",body,re.I):return body
+    anonymous=r"\b(?:one of (?:its|their|our|the) (?:games|apps|titles)|an unnamed (?:game|app|title)|another (?:game|app|title))\b"
+    experiment=r"\b(?:bid(?:ding|ders?)|waterfall|auction)\b"
+    sentences=re.split(r"(?<=[.!?])\s+|[\n\r]+",body)
+    removed=False; filtered=[]
+    for sentence in sentences:
+        if re.search(anonymous,sentence,re.I) and re.search(experiment,sentence,re.I):
+            removed=True;continue
+        if removed and re.search(r"\b(?:the|this|that) (?:bidding|auction) (?:test|experiment|trial)\b",sentence,re.I):continue
+        if removed and re.search(r"\b(?:AdMob bidding|bidding implementation|implementation of bidding)\b",sentence,re.I) and not re.search(r"(?<!\w)"+re.escape(target)+r"(?!\w)",sentence,re.I):continue
+        filtered.append(sentence)
+    return " ".join(filtered) if removed else body
+
 def strategic_case_hooks(case, app, identity):
     """Competing decision candidates with concrete past execution and outcomes.
     Keep evidence scoped; do not promote a strategy merely because its terms
@@ -114,7 +135,8 @@ def strategic_case_hooks(case, app, identity):
     """
     if (case.get("context_only") or not case.get("exact_app") or not case.get("monetization") or
         case.get("read_mode") not in {"page text","article extract"}):return []
-    if case.get("outcome_only_scope") or offerwall_headline(case):return action_candidates(case,app)
+    if case.get("outcome_only_scope") or offerwall_headline(case) or scoped_experiment(case,app) or scoped_revenue_route(case,app):return action_candidates(case,app)
+    case={**case,"_text":named_experiment_text(case,app)}
     t=re.sub(r"\s+"," ",case.get("_text",""))
     if not t:return []
     matches=[]
@@ -232,8 +254,8 @@ def specific_case_hook(case, app):
     if (case.get("context_only") or case.get("outcome_only_scope") or not case.get("monetization") or
         case.get("read_mode") not in {"page text","article extract"}):
         return None
-    if offerwall_headline(case):return None
-    t=case.get("_text","")
+    if offerwall_headline(case) or scoped_experiment(case,app):return None
+    t=named_experiment_text(case,app)
     if not t:return None
     # A named, actual opt-in benefit is stronger than generic natural breaks.
     if case.get("exact_app") and (value:=concrete_reward_value(t)):
@@ -517,18 +539,22 @@ def assessment(option, identity):
     return objective+" Run the comparison "+guard+"."
 
 
-def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
-    if not identity:
-        return None
-    evidence=[dict(row,exact_app=False,scope=identity.get("publisher") or row.get("scope"))
-              if explicit_shared_brand_portfolio(row,identity) else row
-              for row in evidence if not publisher_title_collision(row,identity)]
-    report=appgoblin or {}
-    summaries=report.get("summaries",{})
-    metrics=summaries.get("summary",{}).get("metrics",{})
-    weeks=summaries.get("weekly_global_estimates",{}).get("weeks",[])
-    sdk=summaries.get("sdk_scan",{}).get("detections",{})
-    app=identity["app"]
+def outreach_app_name(identity):
+    """Display only: keep the exact title, URL and evidence matching unchanged."""
+    app=board_game_store_alias(str(identity.get("app") or "").strip())
+    alias=str(identity.get("store_self_name") or "").strip()
+    if (len(app)>20 and re.search(r"[^\x00-\x7f]",app) and 4<=len(alias)<=60
+            and len(alias)<len(app) and identity.get("source")
+            and identity.get("store_legal_source")==identity.get("source")
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 &'-]+",alias)):
+        return alias
+    # In localized storefront titles a separator need not have surrounding
+    # whitespace. Remove only a clearly promotional category suffix. Never
+    # remove sequel/edition or a named subtitle on punctuation alone.
+    native=re.fullmatch(r"(.{4,32}?)[-–—｜|：](.{10,100})",app)
+    if native and re.search(r"[\u3040-\u30ff\u3400-\u9fff]",native[1]) and re.search(
+            r"(?:見放題|使い放題|無料で|公式アプリ|動画配信アプリ|便利なアプリ|下載|免费看|免费观看|免费使用|官方应用)",native[2]):
+        app=native[1].strip()
     chunks=re.split(r"\s+[-–—|]\s+",app.strip())
     if len(chunks)>1 and re.search(r"\b(?:Google Play|App Store)\b",chunks[-1],re.I):
         app=" - ".join(chunks[:-1])
@@ -539,7 +565,34 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
     if "™" in app:app=app.split("™")[0].strip()
     if "®" in app:app=app.split("®")[0].strip()
     if ":" in app and len(app.split(":",1)[0].strip())>=4:
-        app=app.split(":",1)[0].strip()
+        first,suffix=app.split(":",1)
+        # Colon can introduce a distinctive franchise subtitle, not just a
+        # storefront descriptor. Shorten only explicitly descriptive suffixes.
+        if re.fullmatch(r"\s*(?:the )?(?:alarm clock|sleep tracker|short dramas?|photo editor|video editor|free tools|daily puzzles?|word games?|mobile app|weather forecast|music|puzzles?\s*(?:&|and)\s*stor(?:y|ies))(?: app)?\s*",suffix,re.I):
+            app=first.strip()
+    return app or "your app"
+
+def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
+    if not identity:
+        return None
+    # Suppress utility false positives when the exact store identifies
+    # a game. A publisher footer or in-game photo feature is not a gallery app.
+    original_features=identity.get("product_features",{})
+    game_category=bool(re.search(r"\b(?:games?|role[- ]playing|RPG|puzzle|arcade|simulation|strategy|casual|board game)\b",str(identity.get("category") or ""),re.I))
+    if game_category or original_features.get("gameplay_identity"):
+        features=dict(original_features)
+        for flag in ("photo_tools","photo_sharing","image_makeover"):
+            features[flag]=False
+        identity={**identity,"product_features":features}
+    evidence=[dict(row,exact_app=False,scope=identity.get("publisher") or row.get("scope"))
+              if explicit_shared_brand_portfolio(row,identity) else row
+              for row in evidence if not publisher_title_collision(row,identity) and not app_channel_scope(row,identity)]
+    report=appgoblin or {}
+    summaries=report.get("summaries",{})
+    metrics=summaries.get("summary",{}).get("metrics",{})
+    weeks=summaries.get("weekly_global_estimates",{}).get("weeks",[])
+    sdk=summaries.get("sdk_scan",{}).get("detections",{})
+    app=outreach_app_name(identity)
     base=identity.get("source")
     ag=report.get("source")
     lifecycle=next((row for row in evidence if row.get("lifecycle_end") and row.get("exact_app") and not row.get("context_only") and row.get("read_mode") in {"page text","article extract"}),None)
@@ -655,6 +708,16 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
             continue
         if case.get("context_only") or case.get("read_mode") in {"search preview","search preview only"}:
             continue
+        if case.get("sdk_performance"):
+            if ad and case.get("exact_app") and case.get("partner_case"):
+                angle="Historical ad-SDK performance migration"
+                hook=f"I read how {app} previously tested app performance with an ad-SDK migration."
+                why="An exact-app completed ad-SDK migration reported measured performance improvements, not revenue uplift. Preserve the gains in a compatible incremental-demand test; neither current performance nor mediation is established."
+                opt=_option(angle,96,why,hook+" "+PROPOSALS[angle][1]+" Open to a quick 15-minute call?",case["source"],extra=(base,))
+                opt["case_hook"]=hook
+                opt["case_exact_app"]=True
+                options.append(opt)
+            continue
         if case.get("historical_ad_design")=="rewarded_opt_in" and case.get("exact_app") and case.get("read_mode") in {"page text","article extract"}:
             options.append(_option("Historical opt-in rewarded ad design",92,
                 "A publisher-authored article documents the earlier opt-in rewarded format design. It does not establish active placements, current ads or measured yield.",
@@ -731,6 +794,7 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
                 opt["why"]+=" A previous public case read was retained because the current source request failed temporarily; the source was not re-read today."
             opt["case_hook"]=hook
             opt["case_exact_app"]=bool(case.get("exact_app"))
+            if metric_scope:=historical_metric_scope(opt,case.get("_text","")):opt["historical_metric_scope"]=metric_scope
             options.append(opt)
         idea=case_hook(case)
         if idea and (ad or case["monetization"]):
@@ -942,9 +1006,11 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
         ("call_identity","Caller ID: preserve call experience","caller ID and call-management features","eligible existing non-call-critical ad placements","without interrupting calls"),
         ("image_makeover","AI image tools: protect creation flow","AI makeover or face-editing tools","eligible existing ads outside image generation","without interrupting creation or using face data for ad targeting"),
         ("timed_cooking_game","Cooking games: protect timed gameplay","cooking and serving gameplay","existing between-level ad opportunities, if present","without interrupting gameplay or paid progression"),
+        ("cooking_game","Cooking games: protect serving flow","cooking and serving gameplay","eligible existing ads outside active serving, if available","without interrupting gameplay or paid progression"),
         ("daily_games","Daily puzzles: protect repeat play","daily games or puzzles","eligible existing ads around completed puzzles","without interrupting play"),
         ("competitive_matches","Competitive games: protect match flow","competitive matches and progression","eligible existing ads between matches, if available","without interrupting live competition"),
         ("level_puzzles","Level puzzles: protect puzzle flow","level-based puzzles","eligible existing ads after completed levels, if available","without interrupting puzzle solving"),
+        ("runner_game","Runner games: protect run flow","running and obstacle gameplay","eligible existing ads between runs, if available","without interrupting active runs or paid progression"),
         ("vehicle_racing","Vehicle games: protect driving experience","driving or racing gameplay","eligible existing ads outside active driving, if available","without interrupting driving sessions"),
         ("photo_tools","Photo tools: preserve editing and browsing flow","photo or gallery tools","eligible ads outside core editing or recovery actions","without interrupting users' work"),
         ("health_tracking","Health utility: contextual ad yield","health or wellness tracking","eligible contextual ad inventory","without relying on sensitive health data or interrupting logging"),
@@ -957,9 +1023,11 @@ def ranked_suggest(identity, evidence, appgoblin=None, recipient_focus=None):
             signal="The verified listing or linked product page documents "+observed+". The format is a proposed discussion, not a detected placement."
             if established:
                 signal+=f" AppGoblin estimates {mau:,.0f} monthly active users; this is modeled and not a traffic or placement measurement."
-            options.append(_option(angle,89 if established else 79,signal,
+            opt=_option(angle,89 if established else 79,signal,
                 f"I noticed {app} focuses on {observed}. Could TapMind help improve yield from {target}, {protection}? Open to a quick 15-minute call?",
-                identity.get("website_feature_source") or base,extra=(base,ag if established else None)))
+                identity.get("website_feature_source") or base,extra=(base,ag if established else None))
+            opt["product_proposal"]={"target":target,"protection":protection}
+            options.append(opt)
     # Public product-level ad feedback supplies a current UX hypothesis
     # even for new/small apps lacking a case study. A single anonymous
     # complaint is not adequate: require same-symptom publisher acknowledgment
@@ -1418,7 +1486,7 @@ def rank_usps(identity, report, option, recipient_focus=None):
         add("Relevant video and brand demand",91,"Content or live sports context makes advertiser and format relevance useful; actual eligible formats must be confirmed.","TapMind could add brand, agency and programmatic demand to eligible existing inventory without increasing ad interruptions.")
     if angle in {"Weather utility: protect time-sensitive information","Connectivity utility: preserve connection flow","Caller ID: preserve call experience","Photo tools: preserve editing and browsing flow","AI image tools: protect creation flow","Alarm utility: protect wake-up experience","Transport utility: protect live status","Document utility: protect editing flow"}:
         add("Lightweight integration and fail-safe",94,"The product performs a time-sensitive or performance-dependent task, so minimizing overhead is relevant.","TapMind's lightweight integration and fail-safe are designed to minimize disruption while adding ad demand.")
-    if angle in {"Cooking games: protect timed gameplay","Daily puzzles: protect repeat play","Driving gameplay: protect driving sessions","Competitive games: protect match flow","Level puzzles: protect puzzle flow","Vehicle games: protect driving experience"}:
+    if angle in {"Cooking games: protect timed gameplay","Cooking games: protect serving flow","Daily puzzles: protect repeat play","Driving gameplay: protect driving sessions","Competitive games: protect match flow","Level puzzles: protect puzzle flow","Runner games: protect run flow","Vehicle games: protect driving experience"}:
         add("Game progression and ad yield",94,"The observed gameplay supports improving eligible inventory around natural breaks, not inserting new interruptions.","TapMind could bring direct and programmatic demand to improve yield without increasing ad frequency.")
     if angle=="Finance transaction flow: compliant ad yield":
         add("Approved financial and contextual advertiser demand",100,"Regulated transaction screens need a seamless user experience and publisher-controlled advertiser eligibility; existing display formats require confirmation.",
@@ -1561,8 +1629,8 @@ def smart_linkedin(option,app,identity,usp):
                 hook+=f" I'd explore free-player ad yield while protecting {app}'s membership value."
             else:
                 hook+=(f" I'd explore free-tier ad yield for {app} while protecting its premium experience." if identity.get("ad_free_premium_source") else f" I'd love to explore ad yield for {app}.")
-    elif angle in {"Audio series: protect listening flow","Short-form drama: protect episode viewing","Weather utility: protect time-sensitive information","Sports updates: protect live-score experience","Connectivity utility: preserve connection flow","Caller ID: preserve call experience","Photo tools: preserve editing and browsing flow","Health utility: contextual ad yield","AI image tools: protect creation flow","Cooking games: protect timed gameplay","Daily puzzles: protect repeat play","Alarm utility: protect wake-up experience","Transport utility: protect live status","Document utility: protect editing flow","Competitive games: protect match flow","Level puzzles: protect puzzle flow","Vehicle games: protect driving experience","Walking rewards: protect reward economics","Education: protect lesson flow","News feed: protect readership","Video entertainment: protect viewing"}:
-        hook=option["opener"].split(" Open to a quick",1)[0].replace("Could TapMind help improve yield from", "I'd focus on yield from").rstrip("?")+"."
+    elif angle in {"Audio series: protect listening flow","Short-form drama: protect episode viewing","Weather utility: protect time-sensitive information","Sports updates: protect live-score experience","Connectivity utility: preserve connection flow","Caller ID: preserve call experience","Photo tools: preserve editing and browsing flow","Health utility: contextual ad yield","AI image tools: protect creation flow","Cooking games: protect timed gameplay","Cooking games: protect serving flow","Daily puzzles: protect repeat play","Alarm utility: protect wake-up experience","Transport utility: protect live status","Document utility: protect editing flow","Competitive games: protect match flow","Level puzzles: protect puzzle flow","Runner games: protect run flow","Vehicle games: protect driving experience","Walking rewards: protect reward economics","Education: protect lesson flow","News feed: protect readership","Video entertainment: protect viewing"}:
+        hook=option["opener"].split(" Open to a quick",1)[0].replace("Could TapMind help improve yield from", "I'd focus on yield from").rstrip("?.")+"."
     elif angle=="Lightweight demand with performance protection":
         hook=f"If integration overhead matters for {app}, I'd explore yield without adding unnecessary overhead."
     elif angle=="Recent ad-free benefit update":
@@ -1624,4 +1692,17 @@ def smart_linkedin(option,app,identity,usp):
         line=line.rstrip(".")+" while keeping urgent forecasts and weather alerts clear."
     elif angle=="Historical rewarded content unlock strategy" and identity.get("iap_disclosed"):
         line=line.rstrip(".")+" while preserving the paid viewing experience."
-    return f"{hook} {line} Open to a quick 15-minute call?"
+    message=f"{hook} {line} Open to a quick 15-minute call?"
+    if len(message)>300 and option.get("angle")=="Historical publisher brand-demand efficiency":
+        # Explicitly publisher-level historical evidence; retain operational
+        # workload, paid access and technical compatibility, not uplift.
+        message=f"{hook} Could TapMind test extra brand, agency and programmatic demand on eligible ads, if compatible, protecting ad-free members and ad ops workload? Open to 15 minutes?"
+    if len(message)>300 and (proposal:=option.get("product_proposal")):
+        # For longer product titles, fold the selected USP into one value
+        # question, retaining the original conditional placement and safeguard.
+        target=proposal["target"]
+        guard=proposal["protection"]
+        demand=("lightweight demand integration" if usp["key"]=="Lightweight integration and fail-safe"
+                else "brand, agency and programmatic demand")
+        message=f"For {app}, could TapMind's {demand} improve yield from {target}, {guard}? Open to 15 minutes?"
+    return message

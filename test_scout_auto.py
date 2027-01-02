@@ -18,6 +18,9 @@ def card(i,kind="New exact app-domain authorization",company=None):
 def app_brief(x,mau=8000):
     r=brief(mau);r["identity"].update(app=x["app"],publisher=x["company"],source=x["store"])
     r["appgoblin"]["source"]="https://appgoblin.info/apps/"+x["bundle"]
+    # A store-linked authorization is domain-level, including exact-app cards.
+    if x.get("source","").endswith("/app-ads.txt"):
+        r["identity"]["website_links"]=[{"role":"website","url":x["source"].rsplit("/",1)[0]}]
     for k in ("opener","linkedin_opener"):r["recommendation"][k]=r["recommendation"][k].replace("Train Planner",x["app"])
     return r
 class AutoTests(unittest.TestCase):
@@ -92,10 +95,10 @@ class AutoTests(unittest.TestCase):
         self.assertIn("news:fixture",feed.get(self.c,"aux_attempts",{}))
     def test_company_to_app_requires_one_recent_ad_evidence(self):
         pub="Example Publisher";x={"company":pub};pk=tab.publisher_key
-        a={"company":pub,"ad_evidence":"https://example.org/app-ads.txt","ad_evidence_at":core.now()[:10]}
+        a={"company":pub,"store":"https://play.google.com/store/apps/details?id=com.demo.first","ad_evidence":"https://example.org/app-ads.txt","ad_evidence_at":core.now()[:10]}
         with patch.object(feed,"apps",return_value={"com.demo.first":a}):
             self.assertEqual(auto.candidate_bundle(self.c,x,pk),"com.demo.first")
-        with patch.object(feed,"apps",return_value={"com.demo.first":a,"com.demo.second":a}):
+        with patch.object(feed,"apps",return_value={"com.demo.first":a,"com.demo.second":dict(a,store="https://play.google.com/store/apps/details?id=com.demo.second")}):
             self.assertEqual(auto.candidate_bundle(self.c,x,pk),"")
         with patch.object(feed,"apps",return_value={"com.demo.first":dict(a,ad_evidence_at="2020-01-01")}):
             self.assertEqual(auto.candidate_bundle(self.c,x,pk),"")
